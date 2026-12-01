@@ -7,7 +7,7 @@ import (
 	mysqldriver "github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5"
 	"github.com/microsoft/go-mssqldb/msdsn"
-	"github.com/snowflakedb/gosnowflake"
+	"github.com/snowflakedb/gosnowflake/v2"
 
 	"github.com/faucetdb/faucet/internal/model"
 )
@@ -218,7 +218,7 @@ func TestMergeStoredPassword(t *testing.T) {
 func TestKeepExtraParams(t *testing.T) {
 	cases := []struct {
 		driver, old, rebuilt string
-		want, notWant       []string
+		want, notWant        []string
 	}{
 		{"postgres", "postgres://u:p@old:5432/app?sslmode=verify-full&sslrootcert=/ca.pem&search_path=s1",
 			"postgres://u:p@new:5432/app?sslmode=require",
