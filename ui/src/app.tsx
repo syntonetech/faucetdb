@@ -15,18 +15,19 @@ import { Settings } from './pages/Settings';
 import { MCP } from './pages/MCP';
 import { Setup } from './pages/Setup';
 import { Login } from './pages/Login';
+import { useI18n } from './i18n/provider';
 
 type AuthState = 'loading' | 'setup' | 'login' | 'authenticated';
 
 const TITLES: Record<string, string> = {
-  '/': 'Overview',
-  '/services': 'Databases',
-  '/schema': 'Schema',
-  '/api-explorer': 'API explorer',
-  '/roles': 'Roles',
-  '/api-keys': 'API keys',
-  '/mcp-config': 'AI agents',
-  '/settings': 'Settings',
+  '/': 'navigation.overview',
+  '/services': 'navigation.services',
+  '/schema': 'navigation.schema',
+  '/api-explorer': 'navigation.apiExplorer',
+  '/roles': 'navigation.roles',
+  '/api-keys': 'navigation.apiKeys',
+  '/mcp-config': 'navigation.mcp',
+  '/settings': 'navigation.settings',
 };
 
 /** Older docs and `faucet serve` linked to /admin; send those to the app root. */
@@ -39,6 +40,7 @@ function normalizeLegacyPath() {
 }
 
 export function App() {
+  const { t } = useI18n();
   normalizeLegacyPath();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [currentPath, setCurrentPath] = useState(window.location.pathname + window.location.search);
@@ -53,8 +55,8 @@ export function App() {
 
   useEffect(() => {
     const base = currentPath.split('?')[0];
-    document.title = authState === 'authenticated' && TITLES[base] ? `${TITLES[base]} | Faucet` : 'Faucet';
-  }, [currentPath, authState]);
+    document.title = authState === 'authenticated' && TITLES[base] ? `${t(TITLES[base])} | Faucet` : 'Faucet';
+  }, [currentPath, authState, t]);
 
   async function checkAuth() {
     try {
@@ -89,7 +91,7 @@ export function App() {
     return (
       <div class="min-h-screen flex items-center justify-center text-fg-muted" role="status">
         <Spinner size={18} />
-        <span class="sr-only">Loading</span>
+        <span class="sr-only">{t('common.loading')}</span>
       </div>
     );
   }
@@ -127,14 +129,14 @@ export function App() {
   return (
     <div class="flex min-h-screen">
       <a href="#main" class="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:px-3 focus:py-2 focus:rounded focus:bg-panel focus:text-fg">
-        Skip to content
+        {t('app.skipToContent')}
       </a>
       <Sidebar currentPath={currentPath} isOpen={sidebarOpen} onClose={() => setSidebarOpen(false)} onLogout={handleLogout} />
       {sidebarOpen && <div class="fixed inset-0 z-30 bg-[var(--overlay)] lg:hidden" onClick={() => setSidebarOpen(false)} aria-hidden="true" />}
 
       <div class="flex-1 min-w-0 flex flex-col">
         <div class="lg:hidden sticky top-0 z-20 flex items-center gap-2 h-12 px-3 bg-panel/90 backdrop-blur border-b border-line">
-          <button type="button" class="p-2 rounded text-fg-muted hover:text-fg" onClick={() => setSidebarOpen(true)} aria-label="Open menu">
+          <button type="button" class="p-2 rounded text-fg-muted hover:text-fg" onClick={() => setSidebarOpen(true)} aria-label={t('navigation.openMenu')}>
             <Icon name="menu" size={18} />
           </button>
           <img src="/faucet-icon.svg" alt="" width="20" height="20" />
@@ -176,11 +178,12 @@ function GoHome() {
 }
 
 function NotFound() {
+  const { t } = useI18n();
   return (
     <div class="py-16">
-      <h1 class="text-xl font-semibold text-fg">This page doesn't exist</h1>
+      <h1 class="text-xl font-semibold text-fg">{t('app.notFoundTitle')}</h1>
       <p class="text-fg-muted mt-1">
-        Go back to the <a href="/" class="link">overview</a>.
+        {t('app.notFoundBackBefore')} <a href="/" class="link">{t('navigation.overview')}</a>{t('app.notFoundBackAfter')}
       </p>
     </div>
   );
