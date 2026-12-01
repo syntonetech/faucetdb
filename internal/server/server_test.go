@@ -1022,9 +1022,10 @@ func TestSetupEndpoint(t *testing.T) {
 
 func TestCORSHeaders(t *testing.T) {
 	env := newTestEnv(t)
+	env.server.cfg.CORSOrigins = []string{"http://localhost:3000"}
 
 	rr := env.do(t, "OPTIONS", "/healthz", nil, map[string]string{
-		"Origin":                        "http://localhost:3000",
+		"Origin":                         "http://localhost:3000",
 		"Access-Control-Request-Method":  "GET",
 		"Access-Control-Request-Headers": "Authorization,Content-Type,X-API-Key",
 	})
@@ -1457,12 +1458,12 @@ func TestMCPEndpoint_WithAPIKey(t *testing.T) {
 	}
 }
 
-func TestMCPEndpoint_WithJWT(t *testing.T) {
+func TestMCPEndpoint_WithJWTRejectedAndAPIKeyAccepted(t *testing.T) {
 	env := newTestEnv(t)
 	env.seedAdmin(t)
 	token := env.adminToken(t)
 
-	// POST MCP initialize with admin JWT should succeed
+	// Admin JWTs are reserved for management endpoints and must be rejected by MCP.
 	body := jsonBody(t, map[string]interface{}{
 		"jsonrpc": "2.0",
 		"id":      1,
@@ -1477,21 +1478,15 @@ func TestMCPEndpoint_WithJWT(t *testing.T) {
 		},
 	})
 	rr := env.doAuth(t, "POST", "/mcp", body, token)
+	assertStatus(t, rr, http.StatusUnauthorized)
 
-	if rr.Code == http.StatusUnauthorized || rr.Code == http.StatusForbidden {
-		t.Errorf("MCP endpoint returned %d with valid JWT, expected 200", rr.Code)
-	}
-
-	// Should return JSON-RPC response
-	var resp map[string]interface{}
-	if err := json.NewDecoder(rr.Body).Decode(&resp); err != nil {
-		t.Fatalf("failed to decode response: %v; body = %s", err, rr.Body.String())
-	}
-	if resp["jsonrpc"] != "2.0" {
-		t.Errorf("jsonrpc = %v, want 2.0", resp["jsonrpc"])
-	}
-	if resp["result"] == nil {
-		t.Error("expected result in JSON-RPC response")
+	key := createRoleWithKey(t, env, "mcp-jwt-replacement", "faucet_mcp_jwt_replacement_00001", []model.RoleAccess{{ServiceName: "*", Component: "*", VerbMask: model.VerbAll}})
+	keyResponse := env.doAPIKey(t, "POST", "/mcp", bytes.NewReader(jsonBody(t, map[string]interface{}{
+		"jsonrpc": "2.0", "id": 2, "method": "initialize",
+		"params": map[string]interface{}{"protocolVersion": "2025-03-26", "capabilities": map[string]interface{}{}, "clientInfo": map[string]string{"name": "test", "version": "1.0"}},
+	}).Bytes()), key)
+	if keyResponse.Code != http.StatusOK {
+		t.Fatalf("MCP endpoint returned %d with a valid API key, body=%s", keyResponse.Code, keyResponse.Body.String())
 	}
 }
 
@@ -1515,7 +1510,7 @@ func TestMCPEndpoint_InvalidMethod(t *testing.T) {
 func TestMCPEndpoint_E2E_FullProtocolFlow(t *testing.T) {
 	env := newTestEnv(t)
 	env.seedAdmin(t)
-	token := env.adminToken(t)
+	apiKey := createRoleWithKey(t, env, "mcp-full-protocol", "faucet_mcp_full_protocol_key_001", []model.RoleAccess{{ServiceName: "*", Component: "*", VerbMask: model.VerbAll}})
 
 	// Start a real HTTP server so the mcp-go client can connect
 	ts := httptest.NewServer(env.server.Router())
@@ -1528,7 +1523,7 @@ func TestMCPEndpoint_E2E_FullProtocolFlow(t *testing.T) {
 	mcpClient, err := mcpClient.NewStreamableHttpClient(
 		ts.URL+"/mcp",
 		mcpTransport.WithHTTPHeaders(map[string]string{
-			"Authorization": "Bearer " + token,
+			"X-API-Key": apiKey,
 		}),
 	)
 	if err != nil {
@@ -1652,7 +1647,7 @@ func TestMCPEndpoint_E2E_FullProtocolFlow(t *testing.T) {
 func TestMCPEndpoint_E2E_ToolAnnotations(t *testing.T) {
 	env := newTestEnv(t)
 	env.seedAdmin(t)
-	token := env.adminToken(t)
+	apiKey := createRoleWithKey(t, env, "mcp-annotations", "faucet_mcp_annotations_key_0001", []model.RoleAccess{{ServiceName: "*", Component: "*", VerbMask: model.VerbAll}})
 
 	ts := httptest.NewServer(env.server.Router())
 	defer ts.Close()
@@ -1663,7 +1658,7 @@ func TestMCPEndpoint_E2E_ToolAnnotations(t *testing.T) {
 	mcpC, err := mcpClient.NewStreamableHttpClient(
 		ts.URL+"/mcp",
 		mcpTransport.WithHTTPHeaders(map[string]string{
-			"Authorization": "Bearer " + token,
+			"X-API-Key": apiKey,
 		}),
 	)
 	if err != nil {

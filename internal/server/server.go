@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os/signal"
-	"strings"
 	"syscall"
 	"time"
 
@@ -29,24 +28,26 @@ import (
 
 // Config holds the HTTP server configuration.
 type Config struct {
-	Host            string
-	Port            int
-	ShutdownTimeout time.Duration
-	CORSOrigins     []string
-	EnableUI        bool
-	MaxBodySize     int64 // bytes
-	Version         string
+	Host              string
+	Port              int
+	ShutdownTimeout   time.Duration
+	CORSOrigins       []string
+	MCPAllowedOrigins []string
+	EnableUI          bool
+	MaxBodySize       int64 // bytes
+	Version           string
 }
 
 // DefaultConfig returns a Config with sensible production defaults.
 func DefaultConfig() Config {
 	return Config{
-		Host:            "0.0.0.0",
-		Port:            8080,
-		ShutdownTimeout: 30 * time.Second,
-		CORSOrigins:     []string{"*"},
-		EnableUI:        true,
-		MaxBodySize:     10 * 1024 * 1024, // 10MB
+		Host:              "0.0.0.0",
+		Port:              8080,
+		ShutdownTimeout:   30 * time.Second,
+		CORSOrigins:       nil,
+		MCPAllowedOrigins: nil,
+		EnableUI:          true,
+		MaxBodySize:       1 * 1024 * 1024, // 1 MiB
 	}
 }
 
@@ -65,6 +66,9 @@ type Server struct {
 // New creates a new Server, wires up all routes and middleware, and returns
 // it ready to listen. Call ListenAndServe to start accepting connections.
 func New(cfg Config, registry *connector.Registry, store *config.Store, authSvc *service.AuthService, logger *slog.Logger) *Server {
+	if cfg.MaxBodySize <= 0 {
+		cfg.MaxBodySize = DefaultConfig().MaxBodySize
+	}
 	s := &Server{
 		cfg:      cfg,
 		registry: registry,
@@ -83,13 +87,23 @@ func (s *Server) setupRouter() {
 	r.Use(middleware.RequestID)
 	r.Use(middleware.Logger(s.logger))
 	r.Use(chimw.Recoverer)
-	r.Use(chimw.RealIP)
 	r.Use(cors.Handler(cors.Options{
-		AllowedOrigins:   s.cfg.CORSOrigins,
+		AllowOriginFunc: func(r *http.Request, origin string) bool {
+			allowedOrigins := s.cfg.CORSOrigins
+			if r.URL.Path == "/mcp" {
+				allowedOrigins = s.cfg.MCPAllowedOrigins
+			}
+			for _, allowed := range allowedOrigins {
+				if origin == allowed {
+					return true
+				}
+			}
+			return false
+		},
 		AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
 		AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-API-Key", "X-Requested-With"},
 		ExposedHeaders:   []string{"X-Total-Count", "X-Request-ID", "Link"},
-		AllowCredentials: true,
+		AllowCredentials: false,
 		MaxAge:           300,
 	}))
 	r.Use(chimw.Compress(5))
@@ -102,11 +116,12 @@ func (s *Server) setupRouter() {
 	r.Get("/openapi.json", handler.NewOpenAPIHandler(s.registry, s.store).ServeCombinedSpec)
 
 	// --- MCP Streamable HTTP endpoint (remote AI agent access) ---
-	// The admin UI also has a page at /mcp. Both share the path, so the SPA
-	// route below only answers browser navigations (Accept: text/html) and
-	// passes every other GET (such as an MCP client's event stream) here.
+	// The public MCP endpoint accepts API keys only. Management UI routes use
+	// /mcp-config so browser navigation can never fall through to the MCP path.
 	mcpSrv := fmcp.NewMCPServer(s.registry, s.store, s.logger)
-	mcpHandler := middleware.Authenticate(s.authSvc)(mcpSrv.HTTPHandler())
+	mcpHandler := http.MaxBytesHandler(mcpSrv.HTTPHandler(), s.cfg.MaxBodySize)
+	mcpHandler = middleware.RequireAllowedOrigin(s.cfg.MCPAllowedOrigins)(mcpHandler)
+	mcpHandler = middleware.AuthenticateMCPAPIKey(s.authSvc, s.logger)(mcpHandler)
 	r.Handle("/mcp", mcpHandler)
 
 	// --- API routes ---
@@ -255,26 +270,13 @@ func (s *Server) setupRouter() {
 			r.Get("/roles", spaHandler)
 			r.Get("/api-keys", spaHandler)
 			r.Get("/settings", spaHandler)
-			r.Get("/mcp", func(w http.ResponseWriter, r *http.Request) {
-				if wantsHTML(r) {
-					spaHandler(w, r)
-					return
-				}
-				mcpHandler.ServeHTTP(w, r)
-			})
+			r.Get("/mcp-config", spaHandler)
 			// Root serves the SPA
 			r.Get("/", spaHandler)
 		}
 	}
 
 	s.router = r
-}
-
-// wantsHTML reports whether a request is a browser navigation rather than an
-// API or MCP client call.
-func wantsHTML(r *http.Request) bool {
-	accept := r.Header.Get("Accept")
-	return strings.Contains(accept, "text/html") && !strings.Contains(accept, "text/event-stream")
 }
 
 // handleHealthz is a liveness probe. Returns 200 if the process is running.

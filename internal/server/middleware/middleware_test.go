@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -60,6 +61,21 @@ func TestRequestIDPreservesClientID(t *testing.T) {
 	respID := rr.Header().Get("X-Request-ID")
 	if respID != clientID {
 		t.Errorf("expected response X-Request-ID %q, got %q", clientID, respID)
+	}
+}
+
+func TestRequestIDReplacesControlCharacters(t *testing.T) {
+	handler := RequestID(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := GetRequestID(r.Context()); got == "bad\nforged" {
+			t.Fatal("control characters in the supplied request ID were preserved")
+		}
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/test", nil)
+	req.Header.Set("X-Request-ID", "bad\nforged")
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+	if strings.ContainsAny(rr.Header().Get("X-Request-ID"), "\r\n") {
+		t.Fatalf("response request ID contains a control character: %q", rr.Header().Get("X-Request-ID"))
 	}
 }
 

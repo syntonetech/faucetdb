@@ -25,7 +25,7 @@ const TITLES: Record<string, string> = {
   '/api-explorer': 'API explorer',
   '/roles': 'Roles',
   '/api-keys': 'API keys',
-  '/mcp': 'AI agents',
+  '/mcp-config': 'AI agents',
   '/settings': 'Settings',
 };
 
@@ -156,7 +156,7 @@ export function App() {
               <Route path="/roles" component={Roles} />
               <Route path="/api-keys" component={ApiKeys} />
               <Route path="/settings" component={Settings} />
-              <Route path="/mcp" component={MCP} />
+              <Route path="/mcp-config" component={MCP} />
               <Route path="/setup" component={GoHome} />
               <Route default component={NotFound} />
             </Router>

@@ -510,7 +510,7 @@ function CreateKeyModal({ open, initialRoleId, roles, services, onClose, onCreat
             </div>
             {!sample.allowed && <Notice tone="info">Edit the role on the <a class="link" href="/roles">Roles</a> page to give this key read access.</Notice>}
             <p class="text-sm text-fg-muted">
-              Using Claude Desktop, Cursor or another client? The <a class="link" href="/mcp">MCP page</a> has a config for each.
+              Using Claude Desktop, Cursor or another client? The <a class="link" href="/mcp-config">MCP page</a> has a config for each.
             </p>
           </div>
         </div>

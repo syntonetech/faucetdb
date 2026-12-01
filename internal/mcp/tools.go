@@ -890,7 +890,7 @@ func (s *MCPServer) handleRawSQL(
 	db := conn.DB()
 	rows, err := db.QueryxContext(queryCtx, sqlStr, queryParams...)
 	if err != nil {
-		return toolError("SQL execution failed: %v\n\nSQL: %s", err, sqlStr)
+		return toolError("SQL execution failed: %v", err)
 	}
 	defer rows.Close()
 

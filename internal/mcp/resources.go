@@ -66,7 +66,7 @@ func (s *MCPServer) handleServicesResource(
 		if errors.Is(err, rbac.ErrForbidden) {
 			return nil, resourceAuthError(err)
 		}
-		return nil, fmt.Errorf("failed to list services: %w", err)
+		return nil, errors.New("failed to list services")
 	}
 
 	type serviceInfo struct {
@@ -114,7 +114,7 @@ func (s *MCPServer) handleSchemaResource(
 	uri := request.Params.URI
 	serviceName := strings.TrimPrefix(uri, "faucet://schema/")
 	if serviceName == "" || serviceName == uri {
-		return nil, fmt.Errorf("invalid schema URI %q: expected faucet://schema/{service}", uri)
+		return nil, errors.New("invalid schema URI; expected faucet://schema/{service}")
 	}
 
 	if err := s.enforcer.Authorize(ctx, rbac.PrincipalFromContext(ctx), serviceName, "_schema", model.VerbGet); err != nil {
@@ -129,7 +129,7 @@ func (s *MCPServer) handleSchemaResource(
 
 	schema, err := conn.IntrospectSchema(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("failed to introspect schema for %q: %w", serviceName, err)
+		return nil, fmt.Errorf("failed to introspect schema for %q", serviceName)
 	}
 
 	b, err := json.MarshalIndent(schema, "", "  ")
@@ -154,5 +154,5 @@ func resourceAuthError(err error) error {
 	if errors.As(err, &denial) {
 		return fmt.Errorf("forbidden: %s: %w", denial.Reason, rbac.ErrForbidden)
 	}
-	return fmt.Errorf("authorization check failed: %w", err)
+	return errors.New("authorization check failed")
 }

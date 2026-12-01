@@ -85,13 +85,19 @@ log:
 mcp:
   enabled: false
   transport: stdio
+  max_body_size: 1048576  # 1 MiB maximum request body for the MCP HTTP endpoint
+  allowed_origins: []     # browser origins are denied unless explicitly listed
+
+# Cross-origin requests are disabled unless explicitly configured.
+cors:
+  allowed_origins: []
 
 # Telemetry (anonymous usage stats)
 # Disable with: faucet config set telemetry.enabled false
 # Or set FAUCET_TELEMETRY=0 environment variable
 # See: https://github.com/faucetdb/faucet/blob/main/TELEMETRY.md
 telemetry:
-  enabled: true
+  enabled: false
 `
 
 func runConfigInit(force bool) error {

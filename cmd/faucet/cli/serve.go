@@ -354,13 +354,14 @@ func runServe(host string, port int, noUI, dev bool) error {
 
 	// 7. Build and start HTTP server
 	srvCfg := server.Config{
-		Host:            host,
-		Port:            port,
-		ShutdownTimeout: 30 * 1e9, // 30s
-		CORSOrigins:     []string{"*"},
-		EnableUI:        !noUI,
-		MaxBodySize:     10 * 1024 * 1024,
-		Version:         versionString(),
+		Host:              host,
+		Port:              port,
+		ShutdownTimeout:   30 * 1e9, // 30s
+		CORSOrigins:       viper.GetStringSlice("cors.allowed_origins"),
+		MCPAllowedOrigins: viper.GetStringSlice("mcp.allowed_origins"),
+		EnableUI:          !noUI,
+		MaxBodySize:       viper.GetInt64("mcp.max_body_size"),
+		Version:           versionString(),
 	}
 
 	srv := server.New(srvCfg, registry, store, authSvc, logger)

@@ -28,7 +28,7 @@ const NAV: { heading?: string; items: NavItem[] }[] = [
   },
   {
     heading: 'Integrations',
-    items: [{ path: '/mcp', label: 'AI agents (MCP)', icon: 'sparkle' }],
+    items: [{ path: '/mcp-config', label: 'AI agents (MCP)', icon: 'sparkle' }],
   },
 ];
 

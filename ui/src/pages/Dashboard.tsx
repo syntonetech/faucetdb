@@ -64,7 +64,7 @@ export function Dashboard() {
           action: (
             <div class="flex flex-wrap gap-1.5">
               <ButtonLink size="sm" href={first ? `/api-explorer?service=${encodeURIComponent(first.name)}` : '/api-explorer'}>Open API explorer</ButtonLink>
-              <ButtonLink size="sm" variant="ghost" href="/mcp">Connect an AI agent</ButtonLink>
+              <ButtonLink size="sm" variant="ghost" href="/mcp-config">Connect an AI agent</ButtonLink>
             </div>
           ),
         },

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -80,6 +81,49 @@ func Authenticate(authSvc *service.AuthService) func(http.Handler) http.Handler 
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
+}
+
+// AuthenticateMCPAPIKey authenticates a public MCP request using exactly one
+// X-API-Key value. Administrator JWTs and mixed credentials are never valid
+// on the MCP endpoint; management routes continue to use Authenticate.
+func AuthenticateMCPAPIKey(authSvc *service.AuthService, logger *slog.Logger) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			keys := r.Header.Values("X-API-Key")
+			if len(keys) != 1 || strings.TrimSpace(keys[0]) == "" || keys[0] != strings.TrimSpace(keys[0]) || len(r.Header.Values("Authorization")) != 0 {
+				logMCPAuth(logger, r, 0, 0, false, "missing_or_conflicting_credentials")
+				writeAuthError(w, http.StatusUnauthorized, "A single X-API-Key credential is required", nil)
+				return
+			}
+
+			validated, err := authSvc.ValidateAPIKey(r.Context(), keys[0])
+			if err != nil {
+				logMCPAuth(logger, r, 0, 0, false, "invalid_api_key")
+				writeAuthError(w, http.StatusUnauthorized, "Invalid API key", nil)
+				return
+			}
+
+			principal := &Principal{Type: rbac.PrincipalAPIKey, KeyID: validated.KeyID, RoleID: validated.RoleID}
+			logMCPAuth(logger, r, principal.KeyID, principal.RoleID, true, "authenticated")
+			ctx := rbac.WithPrincipal(r.Context(), principal)
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+}
+
+func logMCPAuth(logger *slog.Logger, r *http.Request, keyID, roleID int64, allowed bool, reason string) {
+	if logger == nil {
+		return
+	}
+	logger.InfoContext(r.Context(), "mcp_security",
+		"event", "authentication",
+		"request_id", GetRequestID(r.Context()),
+		"key_id", keyID,
+		"role_id", roleID,
+		"method", r.Method,
+		"allowed", allowed,
+		"reason", reason,
+	)
 }
 
 // RequireAdmin returns an HTTP middleware that enforces admin-level access.

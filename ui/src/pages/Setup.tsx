@@ -167,7 +167,7 @@ function DoneStep({ service, onComplete }: { service: ServiceRecord | null; onCo
       <div class="grid sm:grid-cols-3 gap-3">
         <NextCard icon="table" title="Browse your tables" body="See columns, keys and sample rows." onClick={() => onComplete(`/schema?service=${encodeURIComponent(service.name)}`)} />
         <NextCard icon="key" title="Create an API key" body="Give an app or teammate scoped access." onClick={() => onComplete('/api-keys')} />
-        <NextCard icon="sparkle" title="Connect an AI agent" body="Claude, Cursor, ChatGPT and more." onClick={() => onComplete('/mcp')} />
+        <NextCard icon="sparkle" title="Connect an AI agent" body="Claude, Cursor, ChatGPT and more." onClick={() => onComplete('/mcp-config')} />
       </div>
       <Button variant="ghost" class="mt-6 -ml-3" onClick={() => onComplete('/')}>Go to overview</Button>
     </div>

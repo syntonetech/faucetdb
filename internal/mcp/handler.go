@@ -3,6 +3,7 @@ package mcp
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 
 	"github.com/mark3labs/mcp-go/mcp"
 )
@@ -114,7 +115,25 @@ func successJSON(data interface{}) (*mcp.CallToolResult, error) {
 // visible to the LLM so it can self-correct; they do NOT terminate the MCP
 // session.
 func toolError(format string, args ...interface{}) (*mcp.CallToolResult, error) {
-	return mcp.NewToolResultError(fmt.Sprintf(format, args...)), nil
+	return mcp.NewToolResultError(sanitizeMCPError(fmt.Sprintf(format, args...))), nil
+}
+
+var (
+	credentialAssignment = regexp.MustCompile(`(?i)((?:password|passwd|pwd|passphrase|secret|token)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s;,]+)`)
+	urlCredential        = regexp.MustCompile(`(?i)(://[^:/@\s]+:)[^/@\s]+(@)`)
+	jwtLike              = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b`)
+	apiKeyLike           = regexp.MustCompile(`\bfaucet_[A-Za-z0-9_-]{8,}\b`)
+	windowsPath          = regexp.MustCompile(`(?i)(?:[A-Z]:\\|\\\\)[^\s\r\n\t,;]+`)
+)
+
+// sanitizeMCPError keeps ordinary database diagnostics while removing common
+// credential and host-path formats before they are returned to remote clients.
+func sanitizeMCPError(message string) string {
+	message = credentialAssignment.ReplaceAllString(message, "$1[redacted]")
+	message = urlCredential.ReplaceAllString(message, "$1[redacted]$2")
+	message = jwtLike.ReplaceAllString(message, "[redacted token]")
+	message = apiKeyLike.ReplaceAllString(message, "[redacted key]")
+	return windowsPath.ReplaceAllString(message, "[redacted path]")
 }
 
 // clamp constrains val to [min, max].

@@ -16,6 +16,7 @@ import (
 	"github.com/faucetdb/faucet/internal/connector"
 	"github.com/faucetdb/faucet/internal/model"
 	"github.com/faucetdb/faucet/internal/rbac"
+	"github.com/faucetdb/faucet/internal/server/middleware"
 )
 
 // MCPServer wraps the mcp-go server with Faucet-specific tool and resource
@@ -131,6 +132,25 @@ func (s *MCPServer) HTTPHandler() http.Handler {
 func (s *MCPServer) authorize(ctx context.Context, service, component string, verb int) *mcp.CallToolResult {
 	principal := rbac.PrincipalFromContext(ctx)
 	err := s.enforcer.Authorize(ctx, principal, service, component, verb)
+	if s.logger != nil {
+		keyID, roleID := int64(0), int64(0)
+		if principal != nil {
+			keyID, roleID = principal.KeyID, principal.RoleID
+		}
+		s.logger.InfoContext(ctx, "mcp_security",
+			"event", "authorization",
+			"request_id", middleware.GetRequestID(ctx),
+			"key_id", keyID,
+			"role_id", roleID,
+			"service", service,
+			"component", component,
+			"verb", rbac.VerbNames(verb),
+			"allowed", err == nil,
+		)
+		if err != nil {
+			s.logger.WarnContext(ctx, "MCP authorization rejected", "request_id", middleware.GetRequestID(ctx), "error", err)
+		}
+	}
 	if err == nil {
 		return nil
 	}
@@ -144,7 +164,7 @@ func authorizationError(err error) *mcp.CallToolResult {
 	if errors.As(err, &denial) {
 		return mcp.NewToolResultError("Forbidden: " + denial.Reason)
 	}
-	return mcp.NewToolResultError(fmt.Sprintf("Authorization check failed: %v", err))
+	return mcp.NewToolResultError("Authorization check failed")
 }
 
 // visibleServices returns the configured services the principal carried by
@@ -216,7 +236,10 @@ func (s *MCPServer) writableService(ctx context.Context, serviceName, refusal st
 	case errors.Is(err, config.ErrNotFound):
 		return nil, mcp.NewToolResultError(fmt.Sprintf("Service %q not found.%s", serviceName, s.serviceHint(ctx)))
 	case err != nil:
-		return nil, mcp.NewToolResultError(fmt.Sprintf("Authorization check failed: %v", err))
+		if s.logger != nil {
+			s.logger.ErrorContext(ctx, "MCP service authorization lookup failed", "request_id", middleware.GetRequestID(ctx), "error", err)
+		}
+		return nil, mcp.NewToolResultError("Authorization check failed")
 	case svc.ReadOnly:
 		return nil, mcp.NewToolResultError(fmt.Sprintf("Service %q is read-only. %s", serviceName, refusal))
 	}
