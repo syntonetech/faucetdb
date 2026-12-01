@@ -18,6 +18,7 @@ const flatten = (value, prefix = '', out = new Set()) => {
 };
 const english = flatten(JSON.parse(fs.readFileSync(path.join(localeRoot, 'en-US.json'), 'utf8')));
 const chinese = flatten(JSON.parse(fs.readFileSync(path.join(localeRoot, 'zh-CN.json'), 'utf8')));
+const hasKeyOrPlural = (keys, key) => keys.has(key) || [...keys].some((candidate) => candidate.startsWith(`${key}_`));
 const files = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
   const file = path.join(dir, entry.name);
   return entry.isDirectory() ? files(file) : /\.(tsx?|jsx?)$/.test(entry.name) ? [file] : [];
@@ -42,7 +43,7 @@ for (const file of allFiles) {
   };
   inspect(tree);
   for (const key of refs) {
-    const present = english.has(key) && chinese.has(key);
+    const present = hasKeyOrPlural(english, key) && hasKeyOrPlural(chinese, key);
     rows.push([rel, pageNames[rel.split('/')[0]] ?? '业务页面/组件', '界面文案或状态', '是', present ? '已纳入资源' : '缺失', key,
       present ? '' : '语言资源缺少匹配 Key', '资源 Key 对齐检查; TypeScript; Playwright 页面覆盖']);
   }
