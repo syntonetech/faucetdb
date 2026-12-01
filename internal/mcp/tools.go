@@ -31,7 +31,7 @@ func (s *MCPServer) registerTools(srv *server.MCPServer) {
 			),
 			mcp.WithToolAnnotation(readOnlyAnnotation()),
 		),
-		s.handleListServices,
+		s.auditToolHandler("faucet_list_services", s.handleListServices),
 	)
 
 	srv.AddTool(
@@ -47,7 +47,7 @@ func (s *MCPServer) registerTools(srv *server.MCPServer) {
 				mcp.Description("Name of the database service to list tables for"),
 			),
 		),
-		s.handleListTables,
+		s.auditToolHandler("faucet_list_tables", s.handleListTables),
 	)
 
 	srv.AddTool(
@@ -68,7 +68,7 @@ func (s *MCPServer) registerTools(srv *server.MCPServer) {
 				mcp.Description("Name of the table to describe"),
 			),
 		),
-		s.handleDescribeTable,
+		s.auditToolHandler("faucet_describe_table", s.handleDescribeTable),
 	)
 
 	// ----- Query tool -----
@@ -122,7 +122,7 @@ func (s *MCPServer) registerTools(srv *server.MCPServer) {
 				mcp.Description("Number of records to skip for pagination"),
 			),
 		),
-		s.handleQuery,
+		s.auditToolHandler("faucet_query", s.handleQuery),
 	)
 
 	// ----- Mutation tools -----
@@ -149,7 +149,7 @@ func (s *MCPServer) registerTools(srv *server.MCPServer) {
 				mcp.Description("Array of record objects to insert (e.g. [{\"name\": \"Alice\", \"age\": 30}])"),
 			),
 		),
-		s.handleInsert,
+		s.auditToolHandler("faucet_insert", s.handleInsert),
 	)
 
 	srv.AddTool(
@@ -178,7 +178,7 @@ func (s *MCPServer) registerTools(srv *server.MCPServer) {
 				mcp.Description("Object with column names and new values (e.g. {\"status\": \"archived\"})"),
 			),
 		),
-		s.handleUpdate,
+		s.auditToolHandler("faucet_update", s.handleUpdate),
 	)
 
 	srv.AddTool(
@@ -203,7 +203,7 @@ func (s *MCPServer) registerTools(srv *server.MCPServer) {
 				mcp.Description("Filter expression to select records to delete (e.g. \"status = 'expired'\")"),
 			),
 		),
-		s.handleDelete,
+		s.auditToolHandler("faucet_delete", s.handleDelete),
 	)
 
 	// ----- Raw SQL tool -----
@@ -240,7 +240,7 @@ func (s *MCPServer) registerTools(srv *server.MCPServer) {
 				mcp.Description("Maximum number of rows to return (default 100, max 10000)"),
 			),
 		),
-		s.handleRawSQL,
+		s.auditToolHandler("faucet_raw_sql", s.handleRawSQL),
 	)
 }
 
@@ -852,6 +852,7 @@ func (s *MCPServer) handleRawSQL(
 		return denied, nil
 	}
 	if !svc.RawSQL {
+		s.setPolicyDenial(ctx, "raw_sql_disabled")
 		return toolError("Raw SQL is not enabled for service %q. "+
 			"Use the structured query tools (faucet_query, faucet_insert, etc.) instead, "+
 			"or ask the administrator to enable raw_sql_allowed for this service.", serviceName)

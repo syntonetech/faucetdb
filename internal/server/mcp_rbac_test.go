@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"io"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -28,8 +29,12 @@ const mcpRBACService = "demo"
 // setupMCPRBACEnv wires an in-memory SQLite service named "demo" (with a
 // "users" table and matching service row) into a fresh test environment.
 func setupMCPRBACEnv(t *testing.T) *testEnv {
+	return setupMCPRBACEnvWithLogWriter(t, io.Discard)
+}
+
+func setupMCPRBACEnvWithLogWriter(t *testing.T, logWriter io.Writer) *testEnv {
 	t.Helper()
-	env := newTestEnv(t)
+	env := newTestEnvWithLogWriter(t, logWriter)
 	env.seedAdmin(t)
 	ctx := context.Background()
 

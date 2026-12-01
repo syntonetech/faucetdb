@@ -67,7 +67,7 @@ config_db: faucet.db
 
 # Authentication
 auth:
-  jwt_secret: ""  # Set via FAUCET_AUTH_JWT_SECRET env var
+  jwt_secret: ""  # Optional: generated and persisted in the config database if empty
   api_key_header: X-API-Key
 
 # Rate limiting

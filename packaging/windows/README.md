@@ -1,4 +1,4 @@
-# Faucet v0.1.15-syntone.1 for Windows
+# Faucet v0.1.15-syntone.2 for Windows
 
 Private enterprise candidate based on Faucet v0.1.15 for Windows amd64. It
 contains a standalone `faucet.exe` with the admin UI embedded; Node.js is not
@@ -16,10 +16,11 @@ needed on the server. Run `faucet.exe version` to see the source commit.
 
 ## Install
 
-1. Copy package files to `D:\Faucet\Web`; create `Config`, `Data`, `Logs`,
-   and `Backup` directories outside `Web`.
-2. Copy `faucet.yaml.example` to `D:\Faucet\Config\faucet.yaml` and set
-   `FAUCET_AUTH_JWT_SECRET` in a protected machine or app-pool environment.
+1. Copy package files to `D:\Faucet\Web`; keep existing `Config` and `Data`
+   directories and create `Logs` and `Backup` outside `Web` if needed.
+2. For a new installation only, copy `faucet.yaml.example` to
+   `D:\Faucet\Config\faucet.yaml`. Keep an existing configuration and
+   `D:\Faucet\Data\faucet.db`; do not replace them with package files.
 3. Install IIS HttpPlatformHandler, create a dedicated 64-bit app pool, and
    grant it Read/Execute on `Web` and Modify only on `Config`, `Data`, and
    `Logs`. Keep production secrets and data outside `Web`.
@@ -34,6 +35,11 @@ needed on the server. Run `faucet.exe version` to see the source commit.
 `/mcp` accepts one valid `X-API-Key`; administrator JWTs are rejected. Keep
 Origins empty unless required and explicitly allowlisted. Raw SQL remains
 subject to `raw_sql_allowed`, role permissions, and database-native privileges.
+The admin JWT secret is read from an already configured environment/YAML value,
+then from `D:\Faucet\Data\faucet.db`; if neither exists, Faucet generates and
+persists one there. Setting `FAUCET_AUTH_JWT_SECRET` is optional. Keep the data
+directory path and its backup stable; do not rotate or replace the secret as
+part of this upgrade.
 This candidate has only been smoke-tested locally. Before public access, verify
 IIS lifecycle, Nginx/TLS/firewall boundaries, MCP/SSE with the actual client,
 and SQL Server/PostgreSQL against isolated instances. This package is not

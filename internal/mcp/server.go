@@ -132,25 +132,7 @@ func (s *MCPServer) HTTPHandler() http.Handler {
 func (s *MCPServer) authorize(ctx context.Context, service, component string, verb int) *mcp.CallToolResult {
 	principal := rbac.PrincipalFromContext(ctx)
 	err := s.enforcer.Authorize(ctx, principal, service, component, verb)
-	if s.logger != nil {
-		keyID, roleID := int64(0), int64(0)
-		if principal != nil {
-			keyID, roleID = principal.KeyID, principal.RoleID
-		}
-		s.logger.InfoContext(ctx, "mcp_security",
-			"event", "authorization",
-			"request_id", middleware.GetRequestID(ctx),
-			"key_id", keyID,
-			"role_id", roleID,
-			"service", service,
-			"component", component,
-			"verb", rbac.VerbNames(verb),
-			"allowed", err == nil,
-		)
-		if err != nil {
-			s.logger.WarnContext(ctx, "MCP authorization rejected", "request_id", middleware.GetRequestID(ctx), "error", err)
-		}
-	}
+	s.recordAuthorization(ctx, service, component, verb, err)
 	if err == nil {
 		return nil
 	}
@@ -175,7 +157,9 @@ func authorizationError(err error) *mcp.CallToolResult {
 func (s *MCPServer) visibleServices(ctx context.Context) ([]model.ServiceConfig, error) {
 	principal := rbac.PrincipalFromContext(ctx)
 	if principal == nil {
-		return nil, &rbac.Denial{Reason: "Authentication required"}
+		err := &rbac.Denial{Reason: "Authentication required"}
+		s.recordAuthorization(ctx, "", "_service", model.VerbGet, err)
+		return nil, err
 	}
 
 	var role *model.Role
@@ -185,9 +169,11 @@ func (s *MCPServer) visibleServices(ctx context.Context) ([]model.ServiceConfig,
 		var err error
 		role, err = s.enforcer.Role(ctx, principal)
 		if err != nil {
+			s.recordAuthorization(ctx, "", "_service", model.VerbGet, err)
 			return nil, err
 		}
 	}
+	s.recordAuthorization(ctx, "", "_service", model.VerbGet, nil)
 
 	services, err := s.store.ListServices(ctx)
 	if err != nil {
@@ -245,13 +231,16 @@ func (s *MCPServer) writableService(ctx context.Context, serviceName, refusal st
 	svc, err := s.store.GetServiceByName(ctx, serviceName)
 	switch {
 	case errors.Is(err, config.ErrNotFound):
+		s.setPolicyDenial(ctx, "service_not_found")
 		return nil, mcp.NewToolResultError(fmt.Sprintf("Service %q not found.%s", serviceName, s.serviceHint(ctx)))
 	case err != nil:
+		s.setPolicyDenial(ctx, "service_lookup_failed")
 		if s.logger != nil {
 			s.logger.ErrorContext(ctx, "MCP service authorization lookup failed", "request_id", middleware.GetRequestID(ctx), "error", err)
 		}
 		return nil, mcp.NewToolResultError("Authorization check failed")
 	case svc.ReadOnly:
+		s.setPolicyDenial(ctx, "service_read_only")
 		return nil, mcp.NewToolResultError(fmt.Sprintf("Service %q is read-only. %s", serviceName, refusal))
 	}
 	return svc, nil

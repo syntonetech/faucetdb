@@ -46,6 +46,10 @@ type testEnv struct {
 // newTestEnv creates a fresh test environment with an in-memory config store,
 // a default admin account, and a fully wired Server.
 func newTestEnv(t *testing.T) *testEnv {
+	return newTestEnvWithLogWriter(t, io.Discard)
+}
+
+func newTestEnvWithLogWriter(t *testing.T, logWriter io.Writer) *testEnv {
 	t.Helper()
 
 	store, err := config.NewStore("") // in-memory SQLite
@@ -56,7 +60,7 @@ func newTestEnv(t *testing.T) *testEnv {
 
 	authSvc := service.NewAuthService(store, testJWTSecret)
 	registry := connector.NewRegistry()
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	logger := slog.New(slog.NewJSONHandler(logWriter, nil))
 
 	cfg := DefaultConfig()
 	srv := New(cfg, registry, store, authSvc, logger)

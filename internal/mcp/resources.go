@@ -32,7 +32,7 @@ func (s *MCPServer) registerResources(srv *server.MCPServer) {
 			),
 			mcp.WithMIMEType("application/json"),
 		),
-		s.handleServicesResource,
+		s.auditResourceHandler("services", s.handleServicesResource),
 	)
 
 	// -------------------------------------------------------------------
@@ -49,7 +49,7 @@ func (s *MCPServer) registerResources(srv *server.MCPServer) {
 			),
 			mcp.WithTemplateMIMEType("application/json"),
 		),
-		s.handleSchemaResource,
+		server.ResourceTemplateHandlerFunc(s.auditResourceHandler("schema", s.handleSchemaResource)),
 	)
 }
 
@@ -117,7 +117,9 @@ func (s *MCPServer) handleSchemaResource(
 		return nil, errors.New("invalid schema URI; expected faucet://schema/{service}")
 	}
 
-	if err := s.enforcer.Authorize(ctx, rbac.PrincipalFromContext(ctx), serviceName, "_schema", model.VerbGet); err != nil {
+	err := s.enforcer.Authorize(ctx, rbac.PrincipalFromContext(ctx), serviceName, "_schema", model.VerbGet)
+	s.recordAuthorization(ctx, serviceName, "_schema", model.VerbGet, err)
+	if err != nil {
 		return nil, resourceAuthError(err)
 	}
 

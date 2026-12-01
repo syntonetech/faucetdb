@@ -255,6 +255,95 @@ func TestMCPUnavailableServiceErrorDoesNotLeakOtherConnectedServices(t *testing.
 	}
 }
 
+func TestMCPToolAuditLogsAuthorizationAndDurationWithoutSensitiveData(t *testing.T) {
+	var logs bytes.Buffer
+	env := setupMCPRBACEnvWithLogWriter(t, &logs)
+	const (
+		rawKey       = "faucet_mcp_audit_secret_key_000001"
+		resultSecret = "audit_query_result_secret"
+		filterSecret = "audit_sql_parameter_secret"
+		sqlSecret    = "audit_raw_sql_secret"
+		writeSecret  = "audit_write_payload_secret"
+	)
+	key := createRoleWithKey(t, env, "mcp-audit-reader", rawKey, []model.RoleAccess{{ServiceName: mcpRBACService, Component: "*", VerbMask: model.VerbGet}})
+	conn, err := env.registry.Get(mcpRBACService)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.DB().ExecContext(context.Background(), "INSERT INTO users (name, email) VALUES (?, ?)", resultSecret, "audit-result@example.invalid"); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(env.server.Router())
+	t.Cleanup(ts.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	client := newMCPAPIKeyClient(t, ctx, ts.URL, key)
+
+	queryResult, _ := callTool(t, ctx, client, "faucet_query", map[string]interface{}{"service": mcpRBACService, "table": "users", "filter": "name = '" + filterSecret + "'"})
+	if queryResult.IsError {
+		t.Fatal("authorized query was denied")
+	}
+	queryResult, queryText := callTool(t, ctx, client, "faucet_query", map[string]interface{}{"service": mcpRBACService, "table": "users"})
+	if queryResult.IsError || !strings.Contains(queryText, resultSecret) {
+		t.Fatalf("query result did not include the sentinel row: result=%+v text=%q", queryResult, queryText)
+	}
+	resourceResult, err := client.ReadResource(ctx, mcp.ReadResourceRequest{Params: mcp.ReadResourceParams{URI: "faucet://schema/" + mcpRBACService}})
+	if err != nil || len(resourceResult.Contents) == 0 {
+		t.Fatalf("authorized schema resource read failed: result=%+v err=%v", resourceResult, err)
+	}
+	if result, _ := callTool(t, ctx, client, "faucet_raw_sql", map[string]interface{}{"service": mcpRBACService, "sql": "SELECT '" + sqlSecret + "'"}); !result.IsError {
+		t.Fatal("reader role unexpectedly passed the Raw SQL permission check")
+	}
+	if result, _ := callTool(t, ctx, client, "faucet_insert", map[string]interface{}{"service": mcpRBACService, "table": "users", "records": []interface{}{map[string]interface{}{"name": writeSecret, "email": "audit-write@example.invalid"}}}); !result.IsError {
+		t.Fatal("reader role unexpectedly passed the write permission check")
+	}
+
+	logText := logs.String()
+	for _, secret := range []string{rawKey, testJWTSecret, testPassword, filterSecret, resultSecret, sqlSecret, writeSecret, "audit-result@example.invalid", "audit-write@example.invalid"} {
+		if strings.Contains(logText, secret) {
+			t.Errorf("MCP logs disclosed sensitive input or result %q", secret)
+		}
+	}
+	var allowedQuery, allowedSchema, deniedRawSQL, deniedInsert bool
+	for _, line := range strings.Split(strings.TrimSpace(logText), "\n") {
+		var event map[string]interface{}
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			continue
+		}
+		if event["event"] != "operation" {
+			continue
+		}
+		for _, field := range []string{"request_id", "key_id", "role_id", "mcp_method", "tool_name", "service_name", "authorization_result", "rejection_reason", "duration_ms"} {
+			if _, ok := event[field]; !ok {
+				t.Errorf("operation audit log is missing %q: %s", field, line)
+			}
+		}
+		if event["request_id"] == "" || event["key_id"] == float64(0) || event["role_id"] == float64(0) || (event["mcp_method"] != "tools/call" && event["mcp_method"] != "resources/read") || event["service_name"] != mcpRBACService {
+			t.Errorf("operation audit log has incomplete request identity: %s", line)
+		}
+		switch event["tool_name"] {
+		case "faucet_query":
+			if event["authorization_result"] == "allowed" && event["outcome"] == "success" {
+				allowedQuery = true
+			}
+		case "faucet_raw_sql":
+			if event["authorization_result"] == "denied" && event["rejection_reason"] != "" {
+				deniedRawSQL = true
+			}
+		case "faucet_insert":
+			if event["authorization_result"] == "denied" && event["rejection_reason"] != "" {
+				deniedInsert = true
+			}
+		}
+		if event["mcp_method"] == "resources/read" && event["resource_name"] == "schema" && event["authorization_result"] == "allowed" && event["service_name"] == mcpRBACService {
+			allowedSchema = true
+		}
+	}
+	if !allowedQuery || !allowedSchema || !deniedRawSQL || !deniedInsert {
+		t.Fatalf("missing allowed/denied MCP audit records: query=%v schema=%v raw_sql=%v insert=%v logs=%s", allowedQuery, allowedSchema, deniedRawSQL, deniedInsert, logText)
+	}
+}
+
 func newMCPClientForSecurityTest(t *testing.T, ctx context.Context, baseURL, key, sessionID string) (*mcpClient.Client, *mcpTransport.StreamableHTTP) {
 	t.Helper()
 	options := []mcpTransport.StreamableHTTPCOption{mcpTransport.WithHTTPHeaders(map[string]string{"X-API-Key": key})}

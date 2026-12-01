@@ -14,5 +14,6 @@ cors:
 telemetry:
   enabled: false
 
-# Set FAUCET_AUTH_JWT_SECRET in a protected machine/app-pool environment
-# setting. Do not store production secrets in this file or in the Web folder.
+# Faucet generates and persists the admin JWT secret in Data\faucet.db when
+# no existing environment, YAML, or stored secret is present. Pinning an
+# environment value is optional; keep an existing value stable across upgrades.
