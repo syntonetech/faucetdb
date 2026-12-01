@@ -1,7 +1,8 @@
 # Faucet v0.1.15-syntone.1 for Windows
 
-Private enterprise candidate based on Faucet v0.1.15. This package is built
-from commit `f70f91e1b1dc` with Go 1.27.4 for Windows amd64. It contains one
+Private enterprise candidate based on Faucet v0.1.15. It is built with
+Go 1.27.4 for Windows amd64. The exact source commit and build time are shown
+by `faucet.exe version` and recorded in `sbom.json`. The package contains one
 standalone `faucet.exe` with the admin UI embedded; Node.js is not required on
 the target server.
 
