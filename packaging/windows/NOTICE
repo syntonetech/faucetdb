@@ -1,0 +1,4 @@
+Faucet v0.1.15-syntone.1 is derived from github.com/faucetdb/faucet,
+upstream stable tag v0.1.15 at commit 4d005fb703603ae3bb4d3a6151bf16c5960f7caf.
+The upstream MIT license and copyright notices are included in LICENSE.
+This private fork contains enterprise security changes; see CHANGELOG.md.
