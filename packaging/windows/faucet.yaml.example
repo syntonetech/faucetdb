@@ -1,0 +1,18 @@
+# Copy to D:\Faucet\Config\faucet.yaml and keep ACLs restricted to the
+# Faucet application pool identity and administrators.
+server:
+  host: 127.0.0.1
+  enable_ui: true
+
+mcp:
+  max_body_size: 1048576
+  allowed_origins: []
+
+cors:
+  allowed_origins: []
+
+telemetry:
+  enabled: false
+
+# Set FAUCET_AUTH_JWT_SECRET in a protected machine/app-pool environment
+# setting. Do not store production secrets in this file or in the Web folder.
