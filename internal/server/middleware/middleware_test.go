@@ -1,8 +1,10 @@
 package middleware
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"github.com/faucetdb/faucet/internal/config"
 	"github.com/faucetdb/faucet/internal/model"
 	"github.com/faucetdb/faucet/internal/rbac"
+	"github.com/faucetdb/faucet/internal/service"
 )
 
 // ---------------------------------------------------------------------------
@@ -76,6 +79,35 @@ func TestRequestIDReplacesControlCharacters(t *testing.T) {
 	handler.ServeHTTP(rr, req)
 	if strings.ContainsAny(rr.Header().Get("X-Request-ID"), "\r\n") {
 		t.Fatalf("response request ID contains a control character: %q", rr.Header().Get("X-Request-ID"))
+	}
+}
+
+func TestMCPAuthenticationLogDoesNotContainSubmittedAPIKey(t *testing.T) {
+	store, err := config.NewStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	authSvc := service.NewAuthService(store, "test-jwt-secret")
+	secret := "faucet_sensitive_test_key_never_log"
+	inner := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	h := RequestID(AuthenticateMCPAPIKey(authSvc, logger)(inner))
+	req := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+	req.Header.Set("X-API-Key", secret)
+	response := httptest.NewRecorder()
+	h.ServeHTTP(response, req)
+	if response.Code != http.StatusUnauthorized {
+		t.Fatalf("invalid key status = %d, want 401", response.Code)
+	}
+	if strings.Contains(logs.String(), secret) || strings.Contains(response.Body.String(), secret) {
+		t.Fatal("invalid API key appeared in the response or security log")
+	}
+	for _, marker := range []string{`"event":"authentication"`, `"allowed":false`, `"reason":"invalid_api_key"`, `"request_id"`} {
+		if !strings.Contains(logs.String(), marker) {
+			t.Errorf("security log is missing %q: %s", marker, logs.String())
+		}
 	}
 }
 
