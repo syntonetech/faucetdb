@@ -1,6 +1,7 @@
 import { ComponentChildren, JSX } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Icon, IconName } from './Icon';
+import { useI18n } from '../i18n/provider';
 
 /* ---------------------------------------------------------------- Button */
 
@@ -101,11 +102,12 @@ export const INPUT_CLASS =
 export function Field({ label, htmlFor, hint, error, optional, children, class: cls = '' }: {
   label: ComponentChildren; htmlFor?: string; hint?: ComponentChildren; error?: string | null; optional?: boolean; children: ComponentChildren; class?: string;
 }) {
+  const { t } = useI18n();
   return (
     <div class={`flex flex-col gap-1.5 ${cls}`}>
       <label for={htmlFor} class="text-sm font-medium text-fg">
         {label}
-        {optional && <span class="font-normal text-fg-faint"> (optional)</span>}
+        {optional && <span class="font-normal text-fg-faint"> ({t('common.optional')})</span>}
       </label>
       {children}
       {error ? (
@@ -138,6 +140,7 @@ export function Input({ value, onValue, mono, invalid, class: cls = '', ...rest 
 
 export function PasswordInput({ value, onValue, ...rest }: InputProps) {
   const [shown, setShown] = useState(false);
+  const { t } = useI18n();
   return (
     <div class="relative">
       <Input {...rest} value={value} onValue={onValue} type={shown ? 'text' : 'password'} class="pr-10" />
@@ -145,8 +148,8 @@ export function PasswordInput({ value, onValue, ...rest }: InputProps) {
         type="button"
         class="absolute right-1 top-1/2 -translate-y-1/2 w-7 h-7 inline-flex items-center justify-center rounded text-fg-faint hover:text-fg"
         onClick={() => setShown(!shown)}
-        aria-label={shown ? 'Hide password' : 'Show password'}
-        title={shown ? 'Hide password' : 'Show password'}
+        aria-label={t(shown ? 'auth.hidePassword' : 'auth.showPassword')}
+        title={t(shown ? 'auth.hidePassword' : 'auth.showPassword')}
       >
         <Icon name={shown ? 'eyeOff' : 'eye'} size={15} />
       </button>
@@ -378,10 +381,11 @@ export async function copyText(text: string): Promise<boolean> {
   }
 }
 
-export function CopyButton({ text, label = 'Copy', size = 'sm', variant = 'ghost', class: cls = '' }: {
+export function CopyButton({ text, label, size = 'sm', variant = 'ghost', class: cls = '' }: {
   text: string; label?: string; size?: ButtonSize; variant?: ButtonVariant; class?: string;
 }) {
   const [copied, setCopied] = useState(false);
+  const { t } = useI18n();
   const timer = useRef<number>();
   useEffect(() => () => window.clearTimeout(timer.current), []);
   return (
@@ -398,7 +402,7 @@ export function CopyButton({ text, label = 'Copy', size = 'sm', variant = 'ghost
         }
       }}
     >
-      {copied ? 'Copied' : label}
+      {copied ? t('common.copied') : label || t('common.copy')}
     </Button>
   );
 }

@@ -1,4 +1,5 @@
 import { DbLogo } from './DbLogo';
+import { useI18n } from '../i18n/provider';
 
 export type FlowState = 'idle' | 'testing' | 'live' | 'error';
 
@@ -30,21 +31,17 @@ function Pipe({ state }: { state: FlowState }) {
  * connection test succeeds.
  */
 export function FlowLine({ engine, source, apiName, state }: { engine: string; source: string; apiName: string; state: FlowState }) {
-  const name = apiName || 'your-db';
-  const statusText = {
-    idle: 'Not tested yet',
-    testing: 'Testing connection',
-    live: 'Connected',
-    error: 'Connection failed',
-  }[state];
+  const { t } = useI18n();
+  const name = apiName || t('database.defaultApiName');
+  const statusText = t(`database.connectionStatus.${state}`);
 
   return (
-    <figure class="rounded-[10px] border border-line bg-panel-2/60 px-4 py-3.5" aria-label={`${source || 'Database'} to ${name} API. ${statusText}.`}>
+    <figure class="rounded-[10px] border border-line bg-panel-2/60 px-4 py-3.5" aria-label={t('database.flowSummary', { source: source || t('database.database'), name, status: statusText })}>
       <div class="flex items-stretch gap-2">
         <div class="flex items-center gap-2.5 min-w-0 max-w-[38%]">
           <DbLogo engine={engine} size={30} />
           <div class="min-w-0">
-            <p class="text-xs text-fg-muted">Database</p>
+            <p class="text-xs text-fg-muted">{t('database.database')}</p>
             <p class="text-sm font-mono text-fg truncate" title={source}>{source || 'not set'}</p>
           </div>
         </div>
@@ -57,7 +54,7 @@ export function FlowLine({ engine, source, apiName, state }: { engine: string; s
         <Pipe state={state} />
         <div class="min-w-0 max-w-[38%] self-center">
           <p class="text-sm font-mono text-fg truncate">/api/v1/{name}</p>
-          <p class="text-xs text-fg-muted">REST API and MCP tools</p>
+          <p class="text-xs text-fg-muted">{t('database.restAndMcp')}</p>
         </div>
       </div>
       <figcaption class={`mt-2.5 text-xs ${state === 'live' ? 'text-live' : state === 'error' ? 'text-bad' : 'text-fg-faint'}`} aria-live="polite">

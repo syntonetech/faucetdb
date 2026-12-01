@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { apiFetch, errorMessage } from '../hooks/useApi';
 import { EngineId } from '../lib/drivers';
+import { useI18n } from '../i18n/provider';
 import {
   ConnectionForm,
   DbForm,
@@ -164,6 +165,7 @@ export type DatabaseEditor = ReturnType<typeof useDatabaseEditor>;
 
 /** Flow line, test result and the connection form. */
 export function DatabaseEditorBody({ editor }: { editor: DatabaseEditor }) {
+  const { t } = useI18n();
   const { form, freshProbe, offerSaveAnyway, saveError } = editor;
   const tip = freshProbe && !freshProbe.ok ? connectionTip(freshProbe.message, form.engine) : null;
   return (
@@ -173,16 +175,16 @@ export function DatabaseEditorBody({ editor }: { editor: DatabaseEditor }) {
       {freshProbe &&
         (freshProbe.ok ? (
           <Notice tone="ok" title={freshProbe.message}>
-            {!!freshProbe.latencyMs && <span>Responded in {freshProbe.latencyMs} ms.</span>}
+            {!!freshProbe.latencyMs && <span>{t('database.respondedIn', { duration: freshProbe.latencyMs })}</span>}
           </Notice>
         ) : (
-          <Notice tone="bad" title={offerSaveAnyway ? 'Faucet could not connect, so nothing was saved yet' : 'Faucet could not connect'}>
+          <Notice tone="bad" title={t(offerSaveAnyway ? 'database.connectFailedNotSaved' : 'database.connectFailed')}>
             {tip && <p class="text-fg mb-1">{tip}</p>}
             <p class="font-mono text-xs break-all">{freshProbe.message}</p>
-            {offerSaveAnyway && <p class="mt-1">Fix the settings and test again, or save anyway if the database is not reachable yet.</p>}
+            {offerSaveAnyway && <p class="mt-1">{t('database.saveAnywayHelp')}</p>}
           </Notice>
         ))}
-      {saveError && <Notice tone="bad" title="Not saved">{saveError}</Notice>}
+      {saveError && <Notice tone="bad" title={t('database.notSaved')}>{saveError}</Notice>}
 
       <ConnectionForm form={form} onChange={editor.update} errors={editor.errors} editing={editor.editing} />
     </div>
@@ -191,14 +193,15 @@ export function DatabaseEditorBody({ editor }: { editor: DatabaseEditor }) {
 
 /** Test and save buttons; the save button turns into "Save anyway" after a failed test. */
 export function DatabaseEditorActions({ editor, saveLabel }: { editor: DatabaseEditor; saveLabel: string }) {
+  const { t } = useI18n();
   return (
     <>
       <Button variant="secondary" icon="bolt" onClick={editor.runTest} loading={editor.testing} disabled={editor.saving}>
-        Test connection
+        {t('database.testConnection')}
       </Button>
       {editor.offerSaveAnyway ? (
         <Button variant="danger" onClick={() => editor.save(true)} loading={editor.saving}>
-          Save anyway
+          {t('database.saveAnyway')}
         </Button>
       ) : (
         <Button variant="primary" onClick={() => editor.save()} loading={editor.saving} disabled={editor.testing}>
@@ -211,19 +214,20 @@ export function DatabaseEditorActions({ editor, saveLabel }: { editor: DatabaseE
 
 /** Add or edit a database in a drawer. */
 export function DatabaseDrawer({ open, onClose, editing, initialEngine, onSaved }: DatabaseEditorOptions & { onClose: () => void }) {
+  const { t } = useI18n();
   const editor = useDatabaseEditor({ open, editing, initialEngine, onSaved });
   return (
     <Drawer
       open={open}
       onClose={onClose}
-      title={editing ? `Edit ${editing.name}` : 'Add a database'}
-      description={editing ? 'Change how Faucet connects to this database.' : 'Faucet turns it into a REST API and MCP tools as soon as you save.'}
+      title={editing ? t('database.editTitle', { name: editing.name }) : t('database.addTitle')}
+      description={editing ? t('database.editDescription') : t('database.addDescription')}
       width="max-w-[640px]"
       footer={
         <>
-          <Button variant="ghost" onClick={onClose} class="hidden sm:inline-flex">Cancel</Button>
+          <Button variant="ghost" onClick={onClose} class="hidden sm:inline-flex">{t('common.cancel')}</Button>
           <span class="hidden sm:block flex-1" />
-          <DatabaseEditorActions editor={editor} saveLabel={editing ? 'Save changes' : 'Add database'} />
+          <DatabaseEditorActions editor={editor} saveLabel={editing ? t('database.saveChanges') : t('database.addDatabase')} />
         </>
       }
     >

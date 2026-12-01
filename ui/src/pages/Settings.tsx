@@ -8,6 +8,7 @@ import { ENGINES } from '../lib/drivers';
 import { formatDate, serverOrigin, timeAgo } from '../lib/format';
 import { DOCS_URL, GITHUB_URL, useServerInfo } from '../lib/server';
 import { ThemeChoice, getTheme, setTheme } from '../lib/theme';
+import { useI18n } from '../i18n/provider';
 
 /* Shape of adminToMap in internal/handler/system.go. */
 interface Admin {
@@ -24,9 +25,10 @@ interface Admin {
 const TELEMETRY_URL = `${GITHUB_URL}/blob/main/TELEMETRY.md`;
 
 export function Settings() {
+  const { t } = useI18n();
   return (
     <div>
-      <PageHeader title="Settings" description="This Faucet server, who can sign in to it, and how it looks." />
+      <PageHeader title={t('settingsPage.title')} description={t('settingsPage.description')} />
       <div class="flex flex-col gap-6 max-w-[860px]">
         <ServerPanel />
         <AdminsPanel />
@@ -41,6 +43,7 @@ export function Settings() {
 /* ---------------------------------------------------------------- Server */
 
 function ServerPanel() {
+  const { t } = useI18n();
   const info = useServerInfo();
   const origin = serverOrigin();
   const drivers = info?.drivers || [];
@@ -49,29 +52,29 @@ function ServerPanel() {
   const unknown = drivers.filter((d) => !ENGINES.some((e) => e.driver === d));
 
   const urls = [
-    { label: 'REST API', value: `${origin}/api/v1/{database}`, copy: `${origin}/api/v1`, hint: 'One API per database, named after it.' },
-    { label: 'MCP server', value: `${origin}/mcp`, hint: 'For AI agents. Send an API key in X-API-Key.' },
-    { label: 'OpenAPI spec', value: `${origin}/openapi.json`, hint: 'All databases in one spec. No key needed.' },
-    { label: 'Health', value: `${origin}/healthz`, hint: 'Returns 200 while the process is running.' },
-    { label: 'Readiness', value: `${origin}/readyz`, hint: 'Returns 503 when any database is unreachable.' },
+    { label: t('settingsPage.restApi'), value: `${origin}/api/v1/{database}`, copy: `${origin}/api/v1`, hint: t('settingsPage.restApiHelp') },
+    { label: t('settingsPage.mcpServer'), value: `${origin}/mcp`, hint: t('settingsPage.mcpHelp') },
+    { label: t('settingsPage.openapi'), value: `${origin}/openapi.json`, hint: t('settingsPage.openapiHelp') },
+    { label: t('settingsPage.health'), value: `${origin}/healthz`, hint: t('settingsPage.healthHelp') },
+    { label: t('settingsPage.readiness'), value: `${origin}/readyz`, hint: t('settingsPage.readinessHelp') },
   ];
 
   return (
-    <Panel title="Server">
+    <Panel title={t('settingsPage.server')}>
       <dl class="divide-y divide-line">
         <div class="flex flex-wrap items-center gap-x-4 gap-y-1 px-5 py-3">
-          <dt class="w-36 shrink-0 text-sm text-fg-muted">Version</dt>
+          <dt class="w-36 shrink-0 text-sm text-fg-muted">{t('settingsPage.version')}</dt>
           <dd class="text-sm text-fg">
-            {info === null ? <Skeleton class="h-4 w-20" /> : info.version ? <span class="font-mono">{info.version}</span> : 'Unknown'}
+            {info === null ? <Skeleton class="h-4 w-20" /> : info.version ? <span class="font-mono">{info.version}</span> : t('common.unknown')}
           </dd>
         </div>
         <div class="flex flex-wrap items-start gap-x-4 gap-y-2 px-5 py-3">
-          <dt class="w-36 shrink-0 text-sm text-fg-muted pt-1">Databases supported</dt>
+          <dt class="w-36 shrink-0 text-sm text-fg-muted pt-1">{t('settingsPage.drivers')}</dt>
           <dd class="flex-1 min-w-0">
             {info === null ? (
               <Skeleton class="h-6 w-64 max-w-full" />
             ) : drivers.length === 0 ? (
-              <span class="text-sm text-fg-muted">Could not read the driver list.</span>
+              <span class="text-sm text-fg-muted">{t('settingsPage.driversFailed')}</span>
             ) : (
               <>
                 <ul class="flex flex-wrap gap-x-4 gap-y-2">
@@ -85,7 +88,7 @@ function ServerPanel() {
                     <li key={d} class="inline-flex items-center gap-2 text-sm text-fg font-mono">{d}</li>
                   ))}
                 </ul>
-                {drivers.includes('mysql') && <p class="text-xs text-fg-muted mt-2">MariaDB connects through the MySQL driver.</p>}
+                {drivers.includes('mysql') && <p class="text-xs text-fg-muted mt-2">{t('settingsPage.mariaDbDriver')}</p>}
               </>
             )}
           </dd>
@@ -110,6 +113,7 @@ function ServerPanel() {
 /* ---------------------------------------------------------------- Admins */
 
 function AdminsPanel() {
+  const { t } = useI18n();
   const [admins, setAdmins] = useState<Admin[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
@@ -132,17 +136,17 @@ function AdminsPanel() {
 
   return (
     <Panel
-      title="Admins"
-      description="People who can sign in to this console. Apps and agents use API keys instead."
+      title={t('settingsPage.admins')}
+      description={t('settingsPage.adminsHelp')}
       actions={
         <Button size="sm" icon="plus" onClick={() => setAdding(true)}>
-          Add admin
+          {t('settingsPage.addAdmin')}
         </Button>
       }
     >
       {loadError && (
         <div class="px-5 py-3">
-          <Notice tone="bad" title="Could not load admins">
+          <Notice tone="bad" title={t('settingsPage.adminsFailed')}>
             {loadError}
           </Notice>
         </div>
@@ -172,21 +176,21 @@ function AdminsPanel() {
               <div class="min-w-0 flex-1 basis-48">
                 <div class="flex flex-wrap items-center gap-2">
                   <p class="text-sm font-medium text-fg truncate">{a.name || a.email}</p>
-                  {a.is_super_admin && <Tag tone="brand">Owner</Tag>}
-                  {!a.is_active && <Tag tone="warn">Disabled</Tag>}
+                  {a.is_super_admin && <Tag tone="brand">{t('settingsPage.owner')}</Tag>}
+                  {!a.is_active && <Tag tone="warn">{t('settingsPage.disabled')}</Tag>}
                 </div>
                 {a.name && <p class="text-xs text-fg-muted truncate">{a.email}</p>}
               </div>
               <div class="text-xs text-fg-muted sm:text-right">
-                <p>{a.last_login_at ? `Signed in ${timeAgo(a.last_login_at).toLowerCase()}` : 'Never signed in'}</p>
-                {a.created_at && <p class="text-fg-faint">Added {formatDate(a.created_at)}</p>}
+                <p>{a.last_login_at ? t('settingsPage.signedIn', { time: timeAgo(a.last_login_at).toLowerCase() }) : t('settingsPage.neverSignedIn')}</p>
+                {a.created_at && <p class="text-fg-faint">{t('settingsPage.addedDate', { date: formatDate(a.created_at) })}</p>}
               </div>
             </li>
           ))}
         </ul>
       )}
       <p class="px-5 py-3 border-t border-line text-xs text-fg-muted">
-        Every admin has full access. Admins can't be removed from the console yet; list them with{' '}
+        {t('settingsPage.adminsFootnoteBefore')}{' '}
         <code class="code-chip">faucet admin list</code>.
       </p>
 
@@ -196,7 +200,7 @@ function AdminsPanel() {
         onAdded={(email) => {
           setAdding(false);
           setFlash(email);
-          toast(`Admin added. ${email} can sign in now`);
+          toast(t('settingsPage.adminAdded', { email }));
           load();
         }}
       />
@@ -207,6 +211,7 @@ function AdminsPanel() {
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function AddAdminModal({ open, onClose, onAdded }: { open: boolean; onClose: () => void; onAdded: (email: string) => void }) {
+  const { t } = useI18n();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -228,10 +233,10 @@ function AddAdminModal({ open, onClose, onAdded }: { open: boolean; onClose: () 
 
   function validate() {
     const e: typeof errors = {};
-    if (!email.trim()) e.email = 'Enter an email address.';
-    else if (!EMAIL_PATTERN.test(email.trim())) e.email = 'Enter a valid email address, like ana@example.com.';
-    if (!password) e.password = 'Enter a password.';
-    else if (password.length < 8) e.password = 'Use at least 8 characters.';
+    if (!email.trim()) e.email = t('settingsPage.emailRequired');
+    else if (!EMAIL_PATTERN.test(email.trim())) e.email = t('settingsPage.emailInvalid');
+    if (!password) e.password = t('settingsPage.passwordRequired');
+    else if (password.length < 8) e.password = t('settingsPage.passwordMin');
     return e;
   }
 
@@ -249,7 +254,7 @@ function AddAdminModal({ open, onClose, onAdded }: { open: boolean; onClose: () 
       });
       onAdded(email.trim());
     } catch (err) {
-      setSaveError(errorMessage(err, 'The admin could not be added.'));
+      setSaveError(errorMessage(err, t('settingsPage.addAdminFailed')));
     } finally {
       setSaving(false);
     }
@@ -259,23 +264,23 @@ function AddAdminModal({ open, onClose, onAdded }: { open: boolean; onClose: () 
     <Modal
       open={open}
       onClose={onClose}
-      title="Add admin"
+      title={t('settingsPage.addAdmin')}
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>
           <Button variant="primary" type="submit" form="add-admin-form" loading={saving}>
-            Add admin
+            {t('settingsPage.addAdmin')}
           </Button>
         </>
       }
     >
       <form id="add-admin-form" class="flex flex-col gap-4" onSubmit={submit} noValidate>
-        <p class="text-sm text-fg-muted">They sign in with this email and password and get full admin access. Share the password with them directly.</p>
-        {saveError && <Notice tone="bad" title="Not added">{saveError}</Notice>}
-        <Field label="Name" htmlFor={nameId} optional>
+        <p class="text-sm text-fg-muted">{t('settingsPage.addAdminHelp')}</p>
+        {saveError && <Notice tone="bad" title={t('settingsPage.notAdded')}>{saveError}</Notice>}
+        <Field label={t('settingsPage.name')} htmlFor={nameId} optional>
           <Input id={nameId} value={name} onValue={setName} autoComplete="off" placeholder="Ana Lopez" />
         </Field>
-        <Field label="Email" htmlFor={emailId} error={errors.email}>
+        <Field label={t('auth.email')} htmlFor={emailId} error={errors.email}>
           <Input
             id={emailId}
             type="email"
@@ -289,7 +294,7 @@ function AddAdminModal({ open, onClose, onAdded }: { open: boolean; onClose: () 
             placeholder="ana@example.com"
           />
         </Field>
-        <Field label="Password" htmlFor={pwId} error={errors.password} hint="At least 8 characters.">
+        <Field label={t('auth.password')} htmlFor={pwId} error={errors.password} hint={t('settingsPage.passwordMin')}>
           <PasswordInput
             id={pwId}
             value={password}
@@ -309,25 +314,26 @@ function AddAdminModal({ open, onClose, onAdded }: { open: boolean; onClose: () 
 /* ------------------------------------------------------------ Appearance */
 
 function AppearancePanel() {
+  const { t } = useI18n();
   const [theme, setChoice] = useState<ThemeChoice>(getTheme());
   return (
-    <Panel title="Appearance">
+    <Panel title={t('settingsPage.appearance')}>
       <div class="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
         <div>
-          <p class="text-sm font-medium text-fg">Theme</p>
-          <p class="text-xs text-fg-muted mt-0.5">System follows your operating system. Saved in this browser only.</p>
+          <p class="text-sm font-medium text-fg">{t('settingsPage.theme')}</p>
+          <p class="text-xs text-fg-muted mt-0.5">{t('settingsPage.themeHelp')}</p>
         </div>
         <Segmented<ThemeChoice>
-          label="Theme"
+          label={t('settingsPage.theme')}
           value={theme}
           onChange={(t) => {
             setTheme(t);
             setChoice(t);
           }}
           options={[
-            { value: 'system', label: 'System' },
-            { value: 'light', label: 'Light' },
-            { value: 'dark', label: 'Dark' },
+            { value: 'system', label: t('settings.themeSystem') },
+            { value: 'light', label: t('settings.themeLight') },
+            { value: 'dark', label: t('settings.themeDark') },
           ]}
         />
       </div>
@@ -338,21 +344,20 @@ function AppearancePanel() {
 /* ------------------------------------------------------------- Telemetry */
 
 function TelemetryPanel() {
+  const { t } = useI18n();
   return (
-    <Panel title="Usage data">
+    <Panel title={t('settingsPage.usageData')}>
       <div class="px-5 py-4 flex flex-col gap-3 text-sm text-fg-muted max-w-[72ch]">
         <p>
-          Faucet sends an anonymous usage report once at startup and then hourly: version, operating system, which database types are in use, and
-          counts of databases, tables, keys and roles. It never sends connection details, credentials, table or column names, data, queries or IP
-          addresses. Turning it off changes nothing else.
+          {t('settingsPage.telemetryDescription')}
         </p>
-        <p>To turn it off, set this environment variable for the Faucet process, or run the CLI command, then restart Faucet:</p>
+        <p>{t('settingsPage.telemetryOffHelp')}</p>
         <div class="flex flex-col gap-2">
           <CommandLine command="FAUCET_TELEMETRY=0" />
           <CommandLine command="faucet config set telemetry.enabled false" />
         </div>
         <p>
-          <a href={TELEMETRY_URL} target="_blank" rel="noopener noreferrer" class="link">Read exactly what is collected</a>
+          <a href={TELEMETRY_URL} target="_blank" rel="noopener noreferrer" class="link">{t('settingsPage.telemetryLink')}</a>
         </p>
       </div>
     </Panel>
@@ -371,13 +376,14 @@ function CommandLine({ command }: { command: string }) {
 /* ------------------------------------------------------------------ Help */
 
 function HelpPanel() {
+  const { t } = useI18n();
   const links: { icon: IconName; label: string; body: string; href: string }[] = [
-    { icon: 'book', label: 'Documentation', body: 'Guides for every database, roles, the REST API and MCP.', href: DOCS_URL },
-    { icon: 'github', label: 'Report a bug or request a feature', body: 'Open an issue on GitHub. Include your version.', href: `${GITHUB_URL}/issues` },
-    { icon: 'refresh', label: 'Release notes', body: 'What changed in each version, and how to upgrade.', href: `${GITHUB_URL}/releases` },
+    { icon: 'book', label: t('settingsPage.documentation'), body: t('settingsPage.documentationHelp'), href: DOCS_URL },
+    { icon: 'github', label: t('settingsPage.reportIssue'), body: t('settingsPage.reportIssueHelp'), href: `${GITHUB_URL}/issues` },
+    { icon: 'refresh', label: t('settingsPage.releaseNotes'), body: t('settingsPage.releaseNotesHelp'), href: `${GITHUB_URL}/releases` },
   ];
   return (
-    <Panel title="Help">
+    <Panel title={t('settingsPage.help')}>
       <ul class="divide-y divide-line">
         {links.map((l) => (
           <li key={l.href}>

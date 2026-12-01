@@ -8,6 +8,7 @@ import { apiFetch } from '../hooks/useApi';
 import { describeConnection, engineForDriver } from '../lib/drivers';
 import { serverOrigin } from '../lib/format';
 import { useHealth } from '../lib/server';
+import { useI18n } from '../i18n/provider';
 
 interface Counts {
   services: ServiceRecord[];
@@ -16,6 +17,7 @@ interface Counts {
 }
 
 export function Dashboard() {
+  const { t } = useI18n();
   const [data, setData] = useState<Counts | null>(null);
   const { checks } = useHealth(15_000);
 
@@ -41,30 +43,30 @@ export function Dashboard() {
     ? [
         {
           done: data.services.length > 0,
-          title: 'Connect a database',
-          body: 'Host, port, user and password. Faucet builds the API from your schema.',
-          action: <ButtonLink size="sm" variant="primary" href="/services?add=1" icon="plus">Add database</ButtonLink>,
+          titleKey: 'dashboard.steps.connectTitle',
+          bodyKey: 'dashboard.steps.connectBody',
+          action: <ButtonLink size="sm" variant="primary" href="/services?add=1" icon="plus">{t('dashboard.steps.addDatabase')}</ButtonLink>,
         },
         {
           done: data.roles > 0,
-          title: 'Create a role',
-          body: 'Decide which databases and tables a key can read or write.',
-          action: <ButtonLink size="sm" href="/roles">Create role</ButtonLink>,
+          titleKey: 'dashboard.steps.roleTitle',
+          bodyKey: 'dashboard.steps.roleBody',
+          action: <ButtonLink size="sm" href="/roles">{t('dashboard.steps.createRole')}</ButtonLink>,
         },
         {
           done: data.keys.length > 0,
-          title: 'Create an API key',
-          body: 'Keys carry a role. Apps and AI agents send them in the X-API-Key header.',
-          action: <ButtonLink size="sm" href="/api-keys">Create key</ButtonLink>,
+          titleKey: 'dashboard.steps.keyTitle',
+          bodyKey: 'dashboard.steps.keyBody',
+          action: <ButtonLink size="sm" href="/api-keys">{t('dashboard.steps.createKey')}</ButtonLink>,
         },
         {
           done: data.keys.some((k) => !!k.last_used),
-          title: 'Make your first request',
-          body: 'Call the REST API with your key, or connect Claude, Cursor or ChatGPT over MCP.',
+          titleKey: 'dashboard.steps.requestTitle',
+          bodyKey: 'dashboard.steps.requestBody',
           action: (
             <div class="flex flex-wrap gap-1.5">
-              <ButtonLink size="sm" href={first ? `/api-explorer?service=${encodeURIComponent(first.name)}` : '/api-explorer'}>Open API explorer</ButtonLink>
-              <ButtonLink size="sm" variant="ghost" href="/mcp-config">Connect an AI agent</ButtonLink>
+              <ButtonLink size="sm" href={first ? `/api-explorer?service=${encodeURIComponent(first.name)}` : '/api-explorer'}>{t('dashboard.steps.openApi')}</ButtonLink>
+              <ButtonLink size="sm" variant="ghost" href="/mcp-config">{t('dashboard.steps.connectAgent')}</ButtonLink>
             </div>
           ),
         },
@@ -75,7 +77,7 @@ export function Dashboard() {
 
   return (
     <div>
-      <PageHeader title="Overview" description="Your databases, their endpoints and what to do next." />
+      <PageHeader title={t('navigation.overview')} description={t('dashboard.description')} />
 
       {data === null ? (
         <div class="flex flex-col gap-3">
@@ -85,23 +87,23 @@ export function Dashboard() {
       ) : (
         <div class="flex flex-col gap-6">
           {nextIdx !== -1 && (
-            <Panel title="Get started" description={`${doneCount} of ${steps.length} done`}>
+            <Panel title={t('dashboard.getStarted')} description={t('dashboard.progress', { done: doneCount, total: steps.length })}>
               <ol class="divide-y divide-line">
                 {steps.map((s, i) => {
                   const isNext = i === nextIdx;
                   return (
-                    <li key={s.title} class={`flex flex-wrap items-start gap-x-4 gap-y-2 px-5 py-4 ${s.done ? '' : isNext ? '' : 'opacity-70'}`}>
+                    <li key={s.titleKey} class={`flex flex-wrap items-start gap-x-4 gap-y-2 px-5 py-4 ${s.done ? '' : isNext ? '' : 'opacity-70'}`}>
                       <span
                         class={`mt-0.5 inline-flex items-center justify-center w-6 h-6 rounded-full text-xs font-semibold shrink-0 ${
                           s.done ? 'bg-ok/15 text-ok' : isNext ? 'bg-brand text-white' : 'border border-line-strong text-fg-faint'
                         }`}
-                        aria-label={s.done ? 'Done' : `Step ${i + 1}`}
+                        aria-label={s.done ? t('dashboard.done') : t('dashboard.stepNumber', { count: i + 1 })}
                       >
                         {s.done ? <Icon name="check" size={13} /> : i + 1}
                       </span>
                       <div class="flex-1 min-w-[220px]">
-                        <p class={`text-base font-medium ${s.done ? 'text-fg-muted line-through decoration-fg-faint' : 'text-fg'}`}>{s.title}</p>
-                        {!s.done && <p class="text-sm text-fg-muted mt-0.5">{s.body}</p>}
+                        <p class={`text-base font-medium ${s.done ? 'text-fg-muted line-through decoration-fg-faint' : 'text-fg'}`}>{t(s.titleKey)}</p>
+                        {!s.done && <p class="text-sm text-fg-muted mt-0.5">{t(s.bodyKey)}</p>}
                       </div>
                       {!s.done && isNext && <div class="shrink-0">{s.action}</div>}
                     </li>
@@ -114,12 +116,12 @@ export function Dashboard() {
           <div class="grid gap-6 lg:grid-cols-[1fr_360px] items-start">
             <Panel
               class="min-w-0"
-              title="Databases"
-              actions={data.services.length > 0 ? <ButtonLink size="sm" variant="ghost" href="/services">Manage</ButtonLink> : undefined}
+              title={t('navigation.services')}
+              actions={data.services.length > 0 ? <ButtonLink size="sm" variant="ghost" href="/services">{t('common.manage')}</ButtonLink> : undefined}
             >
               {data.services.length === 0 ? (
                 <p class="px-5 py-6 text-sm text-fg-muted">
-                  Nothing connected yet. <a href="/services?add=1" class="link">Add a database</a> to get an API.
+                  {t('dashboard.emptyBefore')} <a href="/services?add=1" class="link">{t('services.addDatabase')}</a> {t('dashboard.emptyAfter')}
                 </p>
               ) : (
                 <ul class="divide-y divide-line">
@@ -132,17 +134,17 @@ export function Dashboard() {
                           <a href={`/schema?service=${encodeURIComponent(svc.name)}`} class="text-sm font-medium font-mono text-fg hover:underline">{svc.name}</a>
                           <p class="text-xs text-fg-muted truncate">
                             {engineForDriver(svc.driver).label}
-                            {describeConnection(svc.driver, svc.connection) && ` on ${describeConnection(svc.driver, svc.connection)}`}
+                            {describeConnection(svc.driver, svc.connection) && ` · ${describeConnection(svc.driver, svc.connection)}`}
                           </p>
                         </div>
                         {!svc.is_active ? (
-                          <StatusDot status="idle" label="Paused" />
+                          <StatusDot status="idle" label={t('services.status.paused')} />
                         ) : check === 'ok' ? (
-                          <StatusDot status="ok" label="Connected" />
+                          <StatusDot status="ok" label={t('services.status.connected')} />
                         ) : check ? (
-                          <StatusDot status="bad" label="Unreachable" />
+                          <StatusDot status="bad" label={t('services.status.unreachable')} />
                         ) : (
-                          <StatusDot status="warn" label="Not connected" />
+                          <StatusDot status="warn" label={t('services.status.notConnected')} />
                         )}
                       </li>
                     );
@@ -151,18 +153,18 @@ export function Dashboard() {
               )}
             </Panel>
 
-            <Panel class="min-w-0" title="Endpoints" description="Base URLs for apps and AI tools.">
+            <Panel class="min-w-0" title={t('dashboard.endpoints')} description={t('dashboard.endpointsHelp')}>
               <dl class="divide-y divide-line">
                 {[
-                  { label: 'REST API', value: `${origin}/api/v1/${first?.name || '{database}'}` },
-                  { label: 'MCP server', value: `${origin}/mcp` },
-                  { label: 'OpenAPI spec', value: `${origin}/openapi.json` },
+                  { label: t('dashboard.restApi'), value: `${origin}/api/v1/${first?.name || '{database}'}` },
+                  { label: t('dashboard.mcpServer'), value: `${origin}/mcp` },
+                  { label: t('dashboard.openapiSpec'), value: `${origin}/openapi.json` },
                 ].map((e) => (
                   <div key={e.label} class="px-5 py-3">
                     <dt class="text-xs text-fg-muted">{e.label}</dt>
                     <dd class="flex items-center gap-1 mt-0.5">
                       <code class="flex-1 min-w-0 truncate text-[12.5px] text-fg" title={e.value}>{e.value}</code>
-                      <CopyButton text={e.value} label="Copy" />
+                      <CopyButton text={e.value} />
                     </dd>
                   </div>
                 ))}
@@ -171,7 +173,7 @@ export function Dashboard() {
           </div>
 
           {first && (
-            <Panel title="Try it from a terminal" description={`Lists the tables in ${first.name}. Replace YOUR_API_KEY with a key from the API keys page.`} bodyClass="p-4">
+            <Panel title={t('dashboard.terminalTitle')} description={t('dashboard.terminalHelp', { name: first.name })} bodyClass="p-4">
               <CodeBlock
                 samples={[
                   { label: 'curl', code: `curl ${origin}/api/v1/${first.name}/_table \\\n  -H "X-API-Key: YOUR_API_KEY"` },

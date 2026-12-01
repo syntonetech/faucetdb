@@ -3,6 +3,7 @@ import { createPortal } from 'preact/compat';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Icon } from './Icon';
 import { Button, IconButton } from './ui';
+import { useI18n } from '../i18n/provider';
 
 /* Focus management shared by Drawer and Modal: trap Tab inside the dialog,
    close on Escape, restore focus to the opener on close. */
@@ -55,6 +56,7 @@ function useDialog(open: boolean, onClose: () => void) {
 export function Drawer({ open, onClose, title, description, children, footer, width = 'max-w-[600px]' }: {
   open: boolean; onClose: () => void; title: ComponentChildren; description?: ComponentChildren; children: ComponentChildren; footer?: ComponentChildren; width?: string;
 }) {
+  const { t } = useI18n();
   const ref = useDialog(open, onClose);
   if (!open) return null;
   return createPortal(
@@ -73,7 +75,7 @@ export function Drawer({ open, onClose, title, description, children, footer, wi
             <h2 class="text-lg font-semibold text-fg">{title}</h2>
             {description && <p class="text-sm text-fg-muted mt-0.5">{description}</p>}
           </div>
-          <IconButton icon="x" label="Close" onClick={onClose} class="-mr-2 -mt-1" />
+          <IconButton icon="x" label={t('common.close')} onClick={onClose} class="-mr-2 -mt-1" />
         </header>
         <div class="flex-1 overflow-y-auto px-6 py-5">{children}</div>
         {footer && <footer class="flex flex-wrap items-center justify-end gap-2 px-4 sm:px-6 py-3.5 border-t border-line bg-panel">{footer}</footer>}
@@ -87,6 +89,7 @@ export function Drawer({ open, onClose, title, description, children, footer, wi
 export function Modal({ open, onClose, title, children, footer, width = 'max-w-md' }: {
   open: boolean; onClose: () => void; title: ComponentChildren; children: ComponentChildren; footer?: ComponentChildren; width?: string;
 }) {
+  const { t } = useI18n();
   const ref = useDialog(open, onClose);
   if (!open) return null;
   return createPortal(
@@ -102,7 +105,7 @@ export function Modal({ open, onClose, title, children, footer, width = 'max-w-m
       >
         <header class="flex items-start justify-between gap-4 px-5 pt-4 pb-3">
           <h2 class="text-lg font-semibold text-fg">{title}</h2>
-          <IconButton icon="x" label="Close" onClick={onClose} class="-mr-2 -mt-1" />
+          <IconButton icon="x" label={t('common.close')} onClick={onClose} class="-mr-2 -mt-1" />
         </header>
         <div class="px-5 pb-4 overflow-y-auto">{children}</div>
         {footer && <footer class="flex items-center justify-end gap-2 px-5 py-3 border-t border-line">{footer}</footer>}
@@ -158,6 +161,7 @@ export function toast(message: string, tone: ToastItem['tone'] = 'ok') {
 
 /** Mount once near the app root. */
 export function OverlayHost() {
+  const { t } = useI18n();
   const [, force] = useState(0);
   useEffect(() => {
     const l = () => force((n) => n + 1);
@@ -182,7 +186,7 @@ export function OverlayHost() {
         title={current?.title || ''}
         footer={
           <>
-            <Button variant="ghost" onClick={() => settle(false)}>Cancel</Button>
+            <Button variant="ghost" onClick={() => settle(false)}>{t('common.cancel')}</Button>
             <Button variant={current?.danger ? 'danger' : 'primary'} onClick={() => settle(true)} data-autofocus>
               {current?.confirmLabel}
             </Button>

@@ -12,6 +12,7 @@ import {
 import { DbLogo } from './DbLogo';
 import { Icon } from './Icon';
 import { Field, Input, PasswordInput, Segmented, Select, Switch, Textarea, useId } from './ui';
+import { useI18n } from '../i18n/provider';
 
 export interface DbForm {
   engine: EngineId;
@@ -229,8 +230,9 @@ export function probeKey(f: DbForm): string {
 /* -------------------------------------------------------------- Component */
 
 export function EnginePicker({ value, onChange }: { value: EngineId; onChange: (e: EngineId) => void }) {
+  const { t } = useI18n();
   return (
-    <div role="radiogroup" aria-label="Database type" class="grid grid-cols-2 sm:grid-cols-4 gap-2">
+    <div role="radiogroup" aria-label={t('database.databaseType')} class="grid grid-cols-2 sm:grid-cols-4 gap-2">
       {ENGINES.map((e) => {
         const selected = value === e.id;
         return (
@@ -260,6 +262,7 @@ export function ConnectionForm({ form, onChange, errors, editing = false, showAd
   editing?: boolean;
   showAdvanced?: boolean;
 }) {
+  const { t } = useI18n();
   const engine = engineById(form.engine);
   const [advancedOpen, setAdvancedOpen] = useState(form.readOnly || form.rawSql || (!!form.schema && engine.kind !== 'snowflake'));
   const [pastedHint, setPastedHint] = useState(false);
@@ -307,16 +310,16 @@ export function ConnectionForm({ form, onChange, errors, editing = false, showAd
     set({ host: v });
   };
 
-  const passwordHint = editing ? 'Leave blank to keep the saved password.' : 'Special characters are fine; Faucet escapes them for you.';
+  const passwordHint = editing ? t('database.keepSavedPassword') : t('database.passwordEscapingHelp');
 
   return (
     <div class="flex flex-col gap-6">
       {!editing ? (
         <section class="flex flex-col gap-2.5">
-          <h3 class="text-sm font-medium text-fg">Database type</h3>
+          <h3 class="text-sm font-medium text-fg">{t('database.databaseType')}</h3>
           <EnginePicker value={form.engine} onChange={pickEngine} />
           {form.engine === 'mariadb' && (
-            <p class="text-xs text-fg-muted">MariaDB uses Faucet's MySQL driver; it will be listed as MySQL.</p>
+            <p class="text-xs text-fg-muted">{t('database.mariaDbDriverNote')}</p>
           )}
         </section>
       ) : (
@@ -324,25 +327,25 @@ export function ConnectionForm({ form, onChange, errors, editing = false, showAd
           <DbLogo engine={form.engine} size={32} />
           <div>
             <p class="text-sm font-medium text-fg">{engine.label}</p>
-            <p class="text-xs text-fg-muted">The database type can't be changed. Add a new database instead.</p>
+            <p class="text-xs text-fg-muted">{t('database.engineCannotChange')}</p>
           </div>
         </div>
       )}
 
       <section class="flex flex-col gap-4">
         <div class="flex flex-wrap items-center justify-between gap-3">
-          <h3 class="text-sm font-medium text-fg">Connection</h3>
+          <h3 class="text-sm font-medium text-fg">{t('database.connection')}</h3>
           {engine.kind !== 'file' && (
             <Segmented
-              label="How to enter the connection"
+              label={t('database.connectionEntry')}
               value={form.mode}
               onChange={(mode) => {
                 setPastedHint(false);
                 set({ mode });
               }}
               options={[
-                { value: 'fields', label: 'Fields' },
-                { value: 'dsn', label: 'Connection string' },
+                { value: 'fields', label: t('database.fieldsMode') },
+                { value: 'dsn', label: t('database.connectionString') },
               ]}
             />
           )}
@@ -350,16 +353,16 @@ export function ConnectionForm({ form, onChange, errors, editing = false, showAd
 
         {form.mode === 'dsn' && engine.kind !== 'file' ? (
           <Field
-            label="Connection string"
+            label={t('database.connectionString')}
             htmlFor={ids.dsn}
             error={errors.dsn}
             hint={
               pastedHint ? (
-                <span>That looked like a full connection string, so it's here instead. Switch back to Fields to enter parts.</span>
+                <span>{t('database.connectionStringDetected')}</span>
               ) : editing ? (
-                'Leave blank to keep the saved connection string.'
+                t('database.keepSavedConnection')
               ) : (
-                <span>For example <span class="font-mono">{engine.dsnExample}</span></span>
+                <span>{t('database.example')} <span class="font-mono">{engine.dsnExample}</span></span>
               )
             }
           >
@@ -369,7 +372,7 @@ export function ConnectionForm({ form, onChange, errors, editing = false, showAd
               rows={3}
               value={form.dsn}
               onValue={(dsn) => set({ dsn })}
-              placeholder={editing ? 'Saved connection string is kept' : engine.dsnExample}
+              placeholder={editing ? t('database.savedConnectionKept') : engine.dsnExample}
               spellcheck={false}
               autocomplete="off"
             />
@@ -377,36 +380,36 @@ export function ConnectionForm({ form, onChange, errors, editing = false, showAd
         ) : engine.kind === 'network' ? (
           <>
             <div class="grid grid-cols-[1fr_7rem] gap-3">
-              <Field label="Host" htmlFor={ids.host} error={errors.host}>
+              <Field label={t('database.host')} htmlFor={ids.host} error={errors.host}>
                 <Input id={ids.host} value={form.host} onValue={onHost} placeholder="db.example.com" invalid={!!errors.host} autocomplete="off" spellcheck={false} />
               </Field>
-              <Field label="Port" htmlFor={ids.port} error={errors.port}>
+              <Field label={t('database.port')} htmlFor={ids.port} error={errors.port}>
                 <Input id={ids.port} value={form.port} onValue={(port) => set({ port })} placeholder={String(engine.defaultPort)} inputMode="numeric" invalid={!!errors.port} />
               </Field>
             </div>
-            <Field label={engine.databaseLabel} htmlFor={ids.db} error={errors.database} optional={form.engine !== 'oracle'}>
+            <Field label={t(engine.databaseLabelKey)} htmlFor={ids.db} error={errors.database} optional={form.engine !== 'oracle'}>
               <Input id={ids.db} value={form.database} onValue={(database) => set({ database })} placeholder={engine.databasePlaceholder} invalid={!!errors.database} autocomplete="off" spellcheck={false} />
             </Field>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Field label="Username" htmlFor={ids.user}>
+              <Field label={t('database.username')} htmlFor={ids.user}>
                 <Input id={ids.user} value={form.username} onValue={(username) => set({ username })} placeholder={engine.userPlaceholder} autocomplete="off" spellcheck={false} />
               </Field>
-              <Field label="Password" htmlFor={ids.pass} hint={passwordHint}>
+              <Field label={t('database.password')} htmlFor={ids.pass} hint={passwordHint}>
                 <PasswordInput id={ids.pass} value={form.password} onValue={(password) => set({ password })} placeholder={editing ? 'Unchanged' : ''} autocomplete="new-password" />
               </Field>
             </div>
             {engine.tls && (
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
-                <Field label={engine.tls.label} htmlFor={ids.ssl} hint={engine.tls.hint}>
-                  <Select id={ids.ssl} value={form.sslMode} onValue={(sslMode) => set({ sslMode })} options={engine.tls.options} />
+                <Field label={t(engine.tls.labelKey)} htmlFor={ids.ssl} hint={t(engine.tls.hintKey)}>
+                  <Select id={ids.ssl} value={form.sslMode} onValue={(sslMode) => set({ sslMode })} options={engine.tls.options.map((option) => ({ ...option, label: t(option.labelKey) }))} />
                 </Field>
                 {form.engine === 'mssql' && (
                   <div class="sm:pt-6">
                     <Switch
                       checked={form.trustCert}
                       onChange={(trustCert) => set({ trustCert })}
-                      label="Trust server certificate"
-                      description="For self-signed certificates in development."
+                      label={t('database.trustServerCertificate')}
+                      description={t('database.selfSignedCertificateHelp')}
                     />
                   </div>
                 )}
@@ -415,52 +418,52 @@ export function ConnectionForm({ form, onChange, errors, editing = false, showAd
           </>
         ) : engine.kind === 'file' ? (
           <Field
-            label="File path"
+            label={t('database.filePath')}
             htmlFor={ids.path}
             error={errors.path}
-            hint="The path on the machine running Faucet, not your browser. Relative paths start from where Faucet was launched."
+            hint={t('database.filePathHelp')}
           >
             <Input id={ids.path} mono value={form.path} onValue={(path) => set({ path })} placeholder="/data/app.db" invalid={!!errors.path} spellcheck={false} />
           </Field>
         ) : (
           <>
-            <Field label="Account identifier" htmlFor={ids.account} error={errors.account} hint={<span>Shaped like <span class="font-mono">orgname-accountname</span>. Find it under Admin, then Accounts in Snowsight.</span>}>
+            <Field label={t('database.accountIdentifier')} htmlFor={ids.account} error={errors.account} hint={<span>{t('database.accountIdentifierShape')} <span class="font-mono">orgname-accountname</span>. {t('database.accountIdentifierLocation')}</span>}>
               <Input id={ids.account} mono value={form.account} onValue={(account) => set({ account })} placeholder="myorg-myaccount" invalid={!!errors.account} spellcheck={false} />
             </Field>
-            <Field label="Username" htmlFor={ids.user} error={errors.username}>
+            <Field label={t('database.username')} htmlFor={ids.user} error={errors.username}>
               <Input id={ids.user} value={form.username} onValue={(username) => set({ username })} placeholder={engine.userPlaceholder} invalid={!!errors.username} spellcheck={false} />
             </Field>
             <div class="flex flex-col gap-3">
               <Segmented
-                label="Authentication"
+                label={t('database.authentication')}
                 value={form.authMethod}
                 onChange={(authMethod) => set({ authMethod })}
                 options={[
-                  { value: 'password', label: 'Password' },
-                  { value: 'keypair', label: 'Key pair' },
+                  { value: 'password', label: t('database.password') },
+                  { value: 'keypair', label: t('database.keyPair') },
                 ]}
               />
               {form.authMethod === 'password' ? (
-                <Field label="Password" htmlFor={ids.pass} hint={passwordHint}>
+                <Field label={t('database.password')} htmlFor={ids.pass} hint={passwordHint}>
                   <PasswordInput id={ids.pass} value={form.password} onValue={(password) => set({ password })} placeholder={editing ? 'Unchanged' : ''} autocomplete="new-password" />
                 </Field>
               ) : (
-                <Field label="Private key file" htmlFor={ids.key} error={errors.privateKeyPath} hint="Path to an unencrypted PKCS#8 .p8 file on the Faucet server.">
+                <Field label={t('database.privateKeyFile')} htmlFor={ids.key} error={errors.privateKeyPath} hint={t('database.privateKeyHelp')}>
                   <Input id={ids.key} mono value={form.privateKeyPath} onValue={(privateKeyPath) => set({ privateKeyPath })} placeholder="/secrets/rsa_key.p8" invalid={!!errors.privateKeyPath} spellcheck={false} />
                 </Field>
               )}
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <Field label="Database" htmlFor={ids.db}>
+              <Field label={t('database.database')} htmlFor={ids.db}>
                 <Input id={ids.db} value={form.database} onValue={(database) => set({ database })} placeholder="ANALYTICS" spellcheck={false} />
               </Field>
-              <Field label="Schema" htmlFor={ids.schema}>
+              <Field label={t('database.schema')} htmlFor={ids.schema}>
                 <Input id={ids.schema} value={form.schema} onValue={(schema) => set({ schema })} placeholder="PUBLIC" spellcheck={false} />
               </Field>
-              <Field label="Warehouse" htmlFor={ids.wh}>
+              <Field label={t('database.warehouse')} htmlFor={ids.wh}>
                 <Input id={ids.wh} value={form.warehouse} onValue={(warehouse) => set({ warehouse })} placeholder="COMPUTE_WH" spellcheck={false} />
               </Field>
-              <Field label="Role" htmlFor={ids.role} optional>
+              <Field label={t('database.role')} htmlFor={ids.role} optional>
                 <Input id={ids.role} value={form.role} onValue={(role) => set({ role })} placeholder="FAUCET_READER" spellcheck={false} />
               </Field>
             </div>
@@ -470,14 +473,14 @@ export function ConnectionForm({ form, onChange, errors, editing = false, showAd
 
       <section class="flex flex-col gap-4">
         <Field
-          label="API name"
+          label={t('database.apiName')}
           htmlFor={ids.name}
           error={errors.name}
           hint={
             editing ? (
-              <span>API names can't be changed because clients already call <span class="font-mono">/api/v1/{form.name}</span>.</span>
+              <span>{t('database.apiNameLocked')} <span class="font-mono">/api/v1/{form.name}</span>.</span>
             ) : (
-              <span>Becomes part of every URL: <span class="font-mono text-fg">/api/v1/{form.name || 'name'}/_table/…</span></span>
+              <span>{t('database.apiNameUrlHelp')} <span class="font-mono text-fg">/api/v1/{form.name || 'name'}/_table/…</span></span>
             )
           }
         >
@@ -504,24 +507,24 @@ export function ConnectionForm({ form, onChange, errors, editing = false, showAd
             onClick={() => setAdvancedOpen(!advancedOpen)}
           >
             <Icon name={advancedOpen ? 'chevronDown' : 'chevronRight'} size={14} />
-            Access and schema options
+            {t('database.accessSchemaOptions')}
           </button>
           {advancedOpen && (
             <div class="flex flex-col gap-4 mt-4">
               <Switch
                 checked={form.readOnly}
                 onChange={(readOnly) => set({ readOnly })}
-                label="Read-only"
-                description="Block inserts, updates and deletes through the REST API and MCP, whatever a role allows."
+                label={t('database.readOnly')}
+                description={t('database.readOnlyHelp')}
               />
               <Switch
                 checked={form.rawSql}
                 onChange={(rawSql) => set({ rawSql })}
-                label="Allow raw SQL for AI agents"
-                description="Lets MCP clients run arbitrary SQL with faucet_raw_sql. Leave off unless you trust every key holder."
+                label={t('database.allowRawSQL')}
+                description={t('database.allowRawSQLHelp')}
               />
               {engine.kind !== 'snowflake' && (
-                <Field label="Schema" htmlFor={ids.schema} optional hint={engine.defaultSchema ? `Defaults to ${engine.defaultSchema}.` : 'Defaults to the database you connect to.'}>
+                <Field label={t('database.schema')} htmlFor={ids.schema} optional hint={engine.defaultSchema ? t('database.defaultSchema', { schema: engine.defaultSchema }) : t('database.defaultToDatabase')}>
                   <Input id={ids.schema} value={form.schema} onValue={(schema) => set({ schema })} placeholder={engine.defaultSchema || ''} spellcheck={false} />
                 </Field>
               )}

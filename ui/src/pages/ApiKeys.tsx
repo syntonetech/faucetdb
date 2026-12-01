@@ -19,7 +19,9 @@ import {
   useId,
 } from '../components/ui';
 import { apiFetch, errorMessage } from '../hooks/useApi';
-import { formatDate, plural, serverOrigin, shellQuote, timeAgo } from '../lib/format';
+import { formatDate, serverOrigin, shellQuote, timeAgo } from '../lib/format';
+import { useI18n } from '../i18n/provider';
+import type { TranslationFunction } from '../i18n';
 
 /* ------------------------------------------------------------------ Model */
 
@@ -59,11 +61,11 @@ interface CreatedKey {
 }
 
 const EXPIRY_OPTIONS = [
-  { value: '0', label: 'Never' },
-  { value: '7', label: 'In 7 days' },
-  { value: '30', label: 'In 30 days' },
-  { value: '90', label: 'In 90 days' },
-  { value: '365', label: 'In 1 year' },
+  { value: '0', key: 'never' },
+  { value: '7', key: 'sevenDays' },
+  { value: '30', key: 'thirtyDays' },
+  { value: '90', key: 'ninetyDays' },
+  { value: '365', key: 'oneYear' },
 ];
 
 const isExpired = (k: ApiKey) => !!k.expires_at && new Date(k.expires_at).getTime() < Date.now();
@@ -105,7 +107,7 @@ interface Sample {
 }
 
 /** Pick a first GET request the role permits: list tables, or read one table. */
-function sampleRequest(role: Role | undefined, services: ServiceRecord[]): Sample {
+function sampleRequest(role: Role | undefined, services: ServiceRecord[], t: TranslationFunction): Sample {
   const live = services.filter((s) => s.is_active);
   const pool = live.length ? live : services;
   for (const rule of role?.access || []) {
@@ -114,14 +116,14 @@ function sampleRequest(role: Role | undefined, services: ServiceRecord[]): Sampl
       if (!matchService(rule.service_name, svc.name)) continue;
       const base = `/api/v1/${svc.name}`;
       if (matchComponent(rule.component, '_table')) {
-        return { path: `${base}/_table`, what: `Lists the tables in ${svc.name}.`, allowed: true, placeholder: false };
+        return { path: `${base}/_table`, what: t('apiKeys.sampleListTables', { name: svc.name }), allowed: true, placeholder: false };
       }
       const comp = rule.component.trim().replace(/^\/+|\/+$/g, '');
       const table = !comp.includes('*') && (comp.startsWith('_table/') ? comp.slice(7) : !comp.includes('/') ? comp : '');
       if (table) {
         return {
           path: `${base}/_table/${encodeURIComponent(table)}?limit=5`,
-          what: `Reads 5 rows from ${table} in ${svc.name}.`,
+          what: t('apiKeys.sampleReadRows', { table, name: svc.name }),
           allowed: true,
           placeholder: false,
         };
@@ -130,17 +132,17 @@ function sampleRequest(role: Role | undefined, services: ServiceRecord[]): Sampl
   }
   const first = pool[0];
   if (!first) {
-    return { path: '/api/v1/{database}/_table', what: 'Replace {database} with the API name of a database.', allowed: true, placeholder: true };
+    return { path: '/api/v1/{database}/_table', what: t('apiKeys.sampleChooseDatabase'), allowed: true, placeholder: true };
   }
   return {
     path: `/api/v1/${first.name}/_table`,
-    what: `Lists the tables in ${first.name}. This key's role does not allow it yet, so expect a 403 until you add a read rule.`,
+    what: t('apiKeys.sampleForbidden', { name: first.name }),
     allowed: false,
     placeholder: false,
   };
 }
 
-function snippets(key: string, sample: Sample): CodeSample[] {
+function snippets(key: string, sample: Sample, t: (key: string) => string): CodeSample[] {
   const origin = serverOrigin();
   const url = `${origin}${sample.path}`;
   return [
@@ -156,7 +158,7 @@ function snippets(key: string, sample: Sample): CodeSample[] {
     },
     {
       label: 'Claude Code',
-      note: 'Gives Claude Code the MCP tools for every database this key can use.',
+      note: t('apiKeys.claudeCodeSnippet'),
       code: `claude mcp add --transport http faucet ${origin}/mcp --header "X-API-Key: ${key}"`,
     },
   ];
@@ -165,6 +167,7 @@ function snippets(key: string, sample: Sample): CodeSample[] {
 /* ------------------------------------------------------------------ Page */
 
 export function ApiKeys() {
+  const { t } = useI18n();
   const [keys, setKeys] = useState<ApiKey[] | null>(null);
   const [roles, setRoles] = useState<Role[] | null>(null);
   const [services, setServices] = useState<ServiceRecord[]>([]);
@@ -220,42 +223,42 @@ export function ApiKeys() {
 
   async function revoke(k: ApiKey) {
     const ok = await confirm({
-      title: `Revoke ${k.label || k.key_prefix}?`,
+      title: t('apiKeys.revokeConfirmTitle', { name: k.label || k.key_prefix }),
       body: k.last_used
-        ? `Anything using this key stops working right away. It was last used ${timeAgo(k.last_used).toLowerCase()}. This cannot be undone.`
-        : 'Anything using this key stops working right away. This cannot be undone.',
-      confirmLabel: 'Revoke key',
+        ? t('apiKeys.revokeConfirmRecentlyUsed', { time: timeAgo(k.last_used).toLowerCase() })
+        : t('apiKeys.revokeConfirm'),
+      confirmLabel: t('apiKeys.revokeKey'),
       danger: true,
     });
     if (!ok) return;
     try {
       await apiFetch(`/api/v1/system/api-key/${k.id}`, { method: 'DELETE' });
-      toast(`Key revoked: ${k.label || k.key_prefix}`);
+      toast(t('apiKeys.revoked', { name: k.label || k.key_prefix }));
       loadKeys();
     } catch (err) {
-      toast(errorMessage(err, 'Could not revoke the key'), 'bad');
+      toast(errorMessage(err, t('apiKeys.revokeFailed')), 'bad');
     }
   }
 
   const createButton = (
     <Button variant="primary" icon="plus" onClick={() => setModal({ open: true })}>
-      Create key
+      {t('apiKeys.createKey')}
     </Button>
   );
 
   return (
     <div>
       <PageHeader
-        title="API keys"
+        title={t('apiKeys.title')}
         description={
           <>
-            Keys authenticate apps and AI agents. Send one in the <span class="code-chip">X-API-Key</span> header. Faucet stores only a hash, so a key is shown once.
+            {t('apiKeys.descriptionBefore')} <span class="code-chip">X-API-Key</span> {t('apiKeys.descriptionAfter')}
           </>
         }
         actions={keys && keys.length > 0 ? createButton : undefined}
       />
 
-      {loadError && <p class="mb-4 text-sm text-bad">Could not load keys: {loadError}. Reload the page to try again.</p>}
+      {loadError && <p class="mb-4 text-sm text-bad">{t('apiKeys.loadFailed', { error: loadError })}</p>}
 
       {keys === null ? (
         <Panel bodyClass="divide-y divide-line">
@@ -271,17 +274,17 @@ export function ApiKeys() {
         </Panel>
       ) : keys.length === 0 ? (
         <Panel>
-          <EmptyState icon="key" title="Create your first API key" action={createButton}>
-            A key carries a role, so it can only reach the databases and tables that role allows. You'll get ready-to-run curl and Claude Code commands right after.
+          <EmptyState icon="key" title={t('apiKeys.firstKeyTitle')} action={createButton}>
+            {t('apiKeys.firstKeyDescription')}
           </EmptyState>
         </Panel>
       ) : (
         <Panel bodyClass="divide-y divide-line">
           {visible.length === 0 && (
             <div class="px-5 py-6 text-sm text-fg-muted">
-              Every key has been revoked.{' '}
+              {t('apiKeys.allRevoked')}{' '}
               <button type="button" class="link" onClick={() => setModal({ open: true })}>
-                Create a new key
+                {t('apiKeys.createNewKey')}
               </button>
             </div>
           )}
@@ -297,41 +300,41 @@ export function ApiKeys() {
                   </span>
                   <div class="min-w-0 flex-1 basis-64">
                     <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                      <h2 class="text-base font-semibold text-fg break-all">{k.label || 'Unnamed key'}</h2>
+                      <h2 class="text-base font-semibold text-fg break-all">{k.label || t('apiKeys.unnamed')}</h2>
                       <code class="text-[12.5px] text-fg-muted">{k.key_prefix}…</code>
-                      {!k.is_active ? <Tag>Revoked</Tag> : expired ? <Tag tone="bad">Expired</Tag> : null}
-                      {k.is_active && role && !role.is_active && <Tag tone="warn">Role inactive</Tag>}
+                      {!k.is_active ? <Tag>{t('apiKeys.revokedStatus')}</Tag> : expired ? <Tag tone="bad">{t('apiKeys.expired')}</Tag> : null}
+                      {k.is_active && role && !role.is_active && <Tag tone="warn">{t('apiKeys.roleInactive')}</Tag>}
                     </div>
                     <dl class="mt-1.5 flex flex-wrap gap-x-6 gap-y-1 text-sm">
                       <div class="flex gap-1.5">
-                        <dt class="text-fg-faint">Role</dt>
+                        <dt class="text-fg-faint">{t('apiKeys.role')}</dt>
                         <dd class="text-fg">
                           {roleName ? (
                             <a class="link" href="/roles">{roleName}</a>
                           ) : (
-                            <span class="text-bad">Deleted role</span>
+                            <span class="text-bad">{t('apiKeys.deletedRole')}</span>
                           )}
                         </dd>
                       </div>
                       <div class="flex gap-1.5">
-                        <dt class="text-fg-faint">Last used</dt>
+                        <dt class="text-fg-faint">{t('apiKeys.lastUsed')}</dt>
                         <dd class="text-fg-muted" title={k.last_used ? new Date(k.last_used).toLocaleString() : undefined}>
                           {timeAgo(k.last_used)}
                         </dd>
                       </div>
                       <div class="flex gap-1.5">
-                        <dt class="text-fg-faint">{expired ? 'Expired' : 'Expires'}</dt>
-                        <dd class={expired ? 'text-bad' : 'text-fg-muted'}>{k.expires_at ? formatDate(k.expires_at) : 'Never'}</dd>
+                        <dt class="text-fg-faint">{expired ? t('apiKeys.expired') : t('apiKeys.expires')}</dt>
+                        <dd class={expired ? 'text-bad' : 'text-fg-muted'}>{k.expires_at ? formatDate(k.expires_at) : t('common.never')}</dd>
                       </div>
                       <div class="flex gap-1.5">
-                        <dt class="text-fg-faint">Created</dt>
+                        <dt class="text-fg-faint">{t('apiKeys.created')}</dt>
                         <dd class="text-fg-muted">{formatDate(k.created_at)}</dd>
                       </div>
                     </dl>
                   </div>
                   {k.is_active && (
                     <Button size="sm" variant="danger" onClick={() => revoke(k)}>
-                      Revoke
+                      {t('apiKeys.revokeKey')}
                     </Button>
                   )}
                 </div>
@@ -341,7 +344,7 @@ export function ApiKeys() {
           {revoked.length > 0 && (
             <div class="px-5 py-2.5">
               <Button size="sm" variant="ghost" onClick={() => setShowRevoked(!showRevoked)}>
-                {showRevoked ? 'Hide revoked keys' : `Show ${plural(revoked.length, 'revoked key')}`}
+                {showRevoked ? t('apiKeys.hideRevoked') : t('apiKeys.showRevoked', { count: revoked.length })}
               </Button>
             </div>
           )}
@@ -373,6 +376,7 @@ function CreateKeyModal({ open, initialRoleId, roles, services, onClose, onCreat
   onClose: () => void;
   onCreated: (k: CreatedKey) => void;
 }) {
+  const { t } = useI18n();
   const [label, setLabel] = useState('');
   const [roleId, setRoleId] = useState('');
   const [expiry, setExpiry] = useState('0');
@@ -446,27 +450,27 @@ function CreateKeyModal({ open, initialRoleId, roles, services, onClose, onCreat
   /* After creation: show the key once, with ready-to-run snippets. */
   if (created) {
     const role = list.find((r) => r.id === created.role_id);
-    const sample = sampleRequest(role, services);
+    const sample = sampleRequest(role, services, t);
     return (
       <Modal
         open={open}
         onClose={close}
-        title="Copy your new key"
+        title={t('apiKeys.copyNewKeyTitle')}
         width="max-w-2xl"
         footer={
           <Button variant="primary" onClick={close}>
-            Done
+            {t('common.done')}
           </Button>
         }
       >
         <div class="flex flex-col gap-4">
-          <Notice tone="warn" title="This is the only time you'll see this key">
-            Faucet keeps only a hash. Store the key in your secrets manager or .env file now.
+          <Notice tone="warn" title={t('apiKeys.onlyShownOnce')}>
+            {t('apiKeys.storeKeySafely')}
           </Notice>
 
           <div class="flex flex-col gap-1.5">
             <label for={keyId} class="text-sm font-medium text-fg">
-              API key
+              {t('apiKeys.apiKey')}
             </label>
             <div class="flex flex-col sm:flex-row gap-2">
               <input
@@ -484,21 +488,21 @@ function CreateKeyModal({ open, initialRoleId, roles, services, onClose, onCreat
                 onClick={async () => {
                   if (await copyText(created.api_key)) {
                     setCopied(true);
-                    toast('Key copied');
+                    toast(t('apiKeys.keyCopied'));
                   }
                 }}
               >
-                {copied ? 'Copied' : 'Copy key'}
+              {copied ? t('common.copied') : t('apiKeys.copyKey')}
               </Button>
             </div>
             <p class="text-xs text-fg-muted">
-              Role {role ? role.name : 'unknown'}
-              {created.expires_at ? `, expires ${formatDate(created.expires_at)}` : ', never expires'}.
+              {t('apiKeys.keyRole', { role: role ? role.name : t('common.unknown') })}
+              {created.expires_at ? t('apiKeys.expiryDate', { date: formatDate(created.expires_at) }) : t('apiKeys.neverExpires')}
             </p>
           </div>
 
           <div class="flex flex-col gap-2">
-            <h3 class="text-base font-semibold text-fg">Try it</h3>
+            <h3 class="text-base font-semibold text-fg">{t('apiKeys.tryIt')}</h3>
             {/* Copying a snippet also copies the key, so count it. */}
             <div
               onClickCapture={(e) => {
@@ -506,11 +510,11 @@ function CreateKeyModal({ open, initialRoleId, roles, services, onClose, onCreat
                 if (btn && btn.getAttribute('role') !== 'tab') setCopied(true);
               }}
             >
-              <CodeBlock samples={snippets(created.api_key, sample)} />
+              <CodeBlock samples={snippets(created.api_key, sample, t)} />
             </div>
-            {!sample.allowed && <Notice tone="info">Edit the role on the <a class="link" href="/roles">Roles</a> page to give this key read access.</Notice>}
+            {!sample.allowed && <Notice tone="info">{t('apiKeys.roleNeedsReadBefore')} <a class="link" href="/roles">{t('navigation.roles')}</a> {t('apiKeys.roleNeedsReadAfter')}</Notice>}
             <p class="text-sm text-fg-muted">
-              Using Claude Desktop, Cursor or another client? The <a class="link" href="/mcp-config">MCP page</a> has a config for each.
+              {t('apiKeys.mcpHelpBefore')} <a class="link" href="/mcp-config">{t('navigation.mcp')}</a> {t('apiKeys.mcpHelpAfter')}
             </p>
           </div>
         </div>
@@ -524,20 +528,20 @@ function CreateKeyModal({ open, initialRoleId, roles, services, onClose, onCreat
       <Modal
         open={open}
         onClose={onClose}
-        title="Create a role first"
+        title={t('apiKeys.createRoleFirst')}
         footer={
           <>
             <Button variant="ghost" onClick={onClose}>
-              Cancel
+              {t('common.cancel')}
             </Button>
             <ButtonLink variant="primary" href="/roles">
-              Go to roles
+              {t('apiKeys.goToRoles')}
             </ButtonLink>
           </>
         }
       >
         <p class="text-base text-fg-muted">
-          Every key carries a role that decides which databases and tables it can use. Create one, for example "Read-only on everything", then come back here.
+          {t('apiKeys.createRoleHelp')}
         </p>
       </Modal>
     );
@@ -547,14 +551,14 @@ function CreateKeyModal({ open, initialRoleId, roles, services, onClose, onCreat
     <Modal
       open={open}
       onClose={onClose}
-      title="Create API key"
+      title={t('apiKeys.createTitle')}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
-            Cancel
+            {t('common.cancel')}
           </Button>
           <Button variant="primary" loading={saving} disabled={!roleId} onClick={create}>
-            Create key
+            {t('apiKeys.createKey')}
           </Button>
         </>
       }
@@ -566,19 +570,19 @@ function CreateKeyModal({ open, initialRoleId, roles, services, onClose, onCreat
           if (roleId) create();
         }}
       >
-        {saveError && <Notice tone="bad" title="The key was not created">{saveError}</Notice>}
-        <Field label="Name" htmlFor={labelId} error={labelError} hint="Who or what will use it. You'll see this in the list.">
+        {saveError && <Notice tone="bad" title={t('apiKeys.createFailed')}>{saveError}</Notice>}
+        <Field label={t('apiKeys.name')} htmlFor={labelId} error={labelError} hint={t('apiKeys.nameHelp')}>
           <Input id={labelId} value={label} onValue={setLabel} placeholder="billing-service" invalid={!!labelError} autoComplete="off" />
         </Field>
         <Field
-          label="Role"
+          label={t('apiKeys.role')}
           htmlFor={roleSel}
           hint={
             selectedRole && !selectedRole.is_active ? (
-              <span class="text-warn">This role is inactive, so the key will be refused until you turn the role on.</span>
+              <span class="text-warn">{t('apiKeys.inactiveRoleHelp')}</span>
             ) : (
               <>
-                Decides what the key can reach. <a class="link" href="/roles">Manage roles</a>
+                {t('apiKeys.roleHelp')} <a class="link" href="/roles">{t('common.manage')}</a>
               </>
             )
           }
@@ -589,8 +593,8 @@ function CreateKeyModal({ open, initialRoleId, roles, services, onClose, onCreat
             <Select id={roleSel} value={roleId} onValue={setRoleId} options={list.map((r) => ({ value: String(r.id), label: r.is_active ? r.name : `${r.name} (inactive)` }))} />
           )}
         </Field>
-        <Field label="Expires" htmlFor={expId}>
-          <Select id={expId} value={expiry} onValue={setExpiry} options={EXPIRY_OPTIONS} />
+        <Field label={t('apiKeys.expires')} htmlFor={expId}>
+          <Select id={expId} value={expiry} onValue={setExpiry} options={EXPIRY_OPTIONS.map((o) => ({ value: o.value, label: t(`apiKeys.expiry.${o.key}`) }))} />
         </Field>
         <button type="submit" class="hidden" tabIndex={-1} aria-hidden="true" />
       </form>

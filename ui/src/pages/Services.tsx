@@ -9,8 +9,10 @@ import { apiFetch, errorMessage } from '../hooks/useApi';
 import { EngineId, describeConnection, engineForDriver } from '../lib/drivers';
 import { serverOrigin } from '../lib/format';
 import { useHealth } from '../lib/server';
+import { useI18n } from '../i18n/provider';
 
 export function Services() {
+  const { t } = useI18n();
   const [services, setServices] = useState<ServiceRecord[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [drawer, setDrawer] = useState<{ open: boolean; editing?: ServiceRecord | null; engine?: EngineId }>({ open: false });
@@ -43,10 +45,10 @@ export function Services() {
     setTesting(name);
     try {
       await apiFetch(`/api/v1/system/service/${encodeURIComponent(name)}/test`);
-      setRowResult((r) => ({ ...r, [name]: { ok: true, message: 'Connection works' } }));
+      setRowResult((r) => ({ ...r, [name]: { ok: true, message: t('services.testSucceeded') } }));
       refreshHealth();
     } catch (err) {
-      setRowResult((r) => ({ ...r, [name]: { ok: false, message: errorMessage(err, 'Connection failed') } }));
+      setRowResult((r) => ({ ...r, [name]: { ok: false, message: errorMessage(err, t('database.connectionStatus.error')) } }));
     } finally {
       setTesting(null);
     }
@@ -54,22 +56,22 @@ export function Services() {
 
   async function remove(svc: ServiceRecord) {
     const ok = await confirm({
-      title: `Remove ${svc.name}?`,
+      title: t('services.removeConfirmTitle', { name: svc.name }),
       body: (
         <>
-          Its API at <span class="font-mono text-fg">/api/v1/{svc.name}</span> and its MCP tools stop working right away. The database itself is not touched.
+          {t('services.removeConfirmBefore')} <span class="font-mono text-fg">/api/v1/{svc.name}</span> {t('services.removeConfirmAfter')}
         </>
       ),
-      confirmLabel: 'Remove database',
+      confirmLabel: t('services.removeDatabase'),
       danger: true,
     });
     if (!ok) return;
     try {
       await apiFetch(`/api/v1/system/service/${encodeURIComponent(svc.name)}`, { method: 'DELETE' });
-      toast(`Removed ${svc.name}`);
+      toast(t('services.removed', { name: svc.name }));
       load();
     } catch (err) {
-      toast(errorMessage(err, 'Could not remove the database'), 'bad');
+      toast(errorMessage(err, t('services.removeFailed')), 'bad');
     }
   }
 
@@ -79,7 +81,7 @@ export function Services() {
         method: 'PUT',
         body: { is_active: active, read_only: svc.read_only, raw_sql_allowed: svc.raw_sql_allowed },
       });
-      toast(active ? `Resumed ${svc.name}` : `Paused ${svc.name}`);
+      toast(t(active ? 'services.resumed' : 'services.paused', { name: svc.name }));
       load();
       refreshHealth();
     } catch (err) {
@@ -95,35 +97,35 @@ export function Services() {
       const { [svc.name]: _, ...rest } = r;
       return warning ? { ...rest, [svc.name]: { ok: false, message: warning } } : rest;
     });
-    if (warning) toast(`Saved ${svc.name}, but it is not connected yet`, 'bad');
-    else toast(wasEditing ? `Saved changes to ${svc.name}` : `Added ${svc.name}. Its API is live at /api/v1/${svc.name}`);
+    if (warning) toast(t('services.savedNotConnected', { name: svc.name }), 'bad');
+    else toast(t(wasEditing ? 'services.savedChanges' : 'services.added', { name: svc.name }));
     load();
     refreshHealth();
   }
 
   function status(svc: ServiceRecord) {
-    if (!svc.is_active) return <StatusDot status="idle" label="Paused" />;
+    if (!svc.is_active) return <StatusDot status="idle" label={t('services.status.paused')} />;
     const check = checks[svc.name];
-    if (check === 'ok') return <StatusDot status="ok" label="Connected" />;
-    if (check) return <StatusDot status="bad" label="Unreachable" />;
-    return <StatusDot status="warn" label="Not connected" />;
+    if (check === 'ok') return <StatusDot status="ok" label={t('services.status.connected')} />;
+    if (check) return <StatusDot status="bad" label={t('services.status.unreachable')} />;
+    return <StatusDot status="warn" label={t('services.status.notConnected')} />;
   }
 
   const addButton = (
     <Button variant="primary" icon="plus" onClick={() => setDrawer({ open: true })}>
-      Add database
+      {t('services.addDatabase')}
     </Button>
   );
 
   return (
     <div>
       <PageHeader
-        title="Databases"
-        description="Each database you connect gets a REST API and MCP tools for AI agents."
+        title={t('navigation.services')}
+        description={t('services.description')}
         actions={services && services.length > 0 ? addButton : undefined}
       />
 
-      {loadError && <p class="mb-4 text-sm text-bad">Could not load databases: {loadError}</p>}
+      {loadError && <p class="mb-4 text-sm text-bad">{t('services.loadFailed')}: {loadError}</p>}
 
       {services === null ? (
         <Panel bodyClass="divide-y divide-line">
@@ -139,8 +141,8 @@ export function Services() {
         </Panel>
       ) : services.length === 0 ? (
         <Panel>
-          <EmptyState icon="database" title="Connect your first database">
-            Pick what you're running. You'll enter the host, port, user and password, and Faucet does the rest.
+          <EmptyState icon="database" title={t('services.emptyTitle')}>
+            {t('services.emptyDescription')}
           </EmptyState>
           <div class="px-6 pb-8 sm:px-10 -mt-2">
             <EnginePicker value={'' as EngineId} onChange={(engine) => setDrawer({ open: true, engine })} />
@@ -161,29 +163,29 @@ export function Services() {
                     <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                       <h2 class="text-base font-semibold text-fg font-mono">{svc.name}</h2>
                       {status(svc)}
-                      {svc.read_only && <Tag>Read-only</Tag>}
-                      {svc.raw_sql_allowed && <Tag tone="warn">Raw SQL on</Tag>}
+                      {svc.read_only && <Tag>{t('database.readOnly')}</Tag>}
+                      {svc.raw_sql_allowed && <Tag tone="warn">{t('services.rawSqlOn')}</Tag>}
                     </div>
                     <p class="text-sm text-fg-muted mt-0.5 truncate">
                       {engine.label}
-                      {where && <> on <span class="font-mono">{where}</span></>}
+                      {where && <><span>{t('services.locationPrefix')}</span> <span class="font-mono">{where}</span></>}
                     </p>
                     <div class="flex items-center gap-1 mt-2 -ml-0.5">
                       <code class="text-[12.5px] text-fg-muted truncate">{endpoint}</code>
-                      <CopyButton text={endpoint} label="Copy URL" />
+                      <CopyButton text={endpoint} label={t('services.copyUrl')} />
                     </div>
                   </div>
                   <div class="flex flex-wrap items-center gap-1.5">
-                    <ButtonLink size="sm" variant="secondary" icon="table" href={`/schema?service=${encodeURIComponent(svc.name)}`}>Browse</ButtonLink>
-                    <ButtonLink size="sm" variant="secondary" icon="terminal" href={`/api-explorer?service=${encodeURIComponent(svc.name)}`}>Try API</ButtonLink>
-                    <Button size="sm" variant="ghost" icon="bolt" loading={testing === svc.name} onClick={() => test(svc.name)}>Test</Button>
-                    <Button size="sm" variant="ghost" icon="pencil" onClick={() => setDrawer({ open: true, editing: svc })}>Edit</Button>
+                    <ButtonLink size="sm" variant="secondary" icon="table" href={`/schema?service=${encodeURIComponent(svc.name)}`}>{t('services.browse')}</ButtonLink>
+                    <ButtonLink size="sm" variant="secondary" icon="terminal" href={`/api-explorer?service=${encodeURIComponent(svc.name)}`}>{t('services.tryApi')}</ButtonLink>
+                    <Button size="sm" variant="ghost" icon="bolt" loading={testing === svc.name} onClick={() => test(svc.name)}>{t('services.test')}</Button>
+                    <Button size="sm" variant="ghost" icon="pencil" onClick={() => setDrawer({ open: true, editing: svc })}>{t('common.edit')}</Button>
                     <RowMenu
                       items={[
                         svc.is_active
-                          ? { label: 'Pause API', onClick: () => setActive(svc, false) }
-                          : { label: 'Resume API', onClick: () => setActive(svc, true) },
-                        { label: 'Remove', danger: true, onClick: () => remove(svc) },
+                          ? { labelKey: 'services.pauseApi', onClick: () => setActive(svc, false) }
+                          : { labelKey: 'services.resumeApi', onClick: () => setActive(svc, true) },
+                        { labelKey: 'common.remove', danger: true, onClick: () => remove(svc) },
                       ]}
                     />
                   </div>
@@ -212,7 +214,8 @@ export function Services() {
 }
 
 /** Small overflow menu for less common row actions. */
-function RowMenu({ items }: { items: { label: string; onClick: () => void; danger?: boolean }[] }) {
+function RowMenu({ items }: { items: { labelKey: string; onClick: () => void; danger?: boolean }[] }) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   useEffect(() => {
     if (!open) return;
@@ -231,8 +234,8 @@ function RowMenu({ items }: { items: { label: string; onClick: () => void; dange
         type="button"
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-label="More actions"
-        title="More actions"
+        aria-label={t('services.moreActions')}
+        title={t('services.moreActions')}
         onClick={(e) => {
           e.stopPropagation();
           setOpen(!open);
@@ -249,7 +252,7 @@ function RowMenu({ items }: { items: { label: string; onClick: () => void; dange
         <div role="menu" class="absolute right-0 top-8 z-20 min-w-[160px] py-1 rounded-[8px] bg-panel shadow-[var(--shadow-float)] anim-pop">
           {items.map((it) => (
             <button
-              key={it.label}
+              key={it.labelKey}
               type="button"
               role="menuitem"
               onClick={() => {
@@ -258,7 +261,7 @@ function RowMenu({ items }: { items: { label: string; onClick: () => void; dange
               }}
               class={`w-full text-left px-3 h-8 text-sm hover:bg-panel-2 ${it.danger ? 'text-bad' : 'text-fg'}`}
             >
-              {it.label}
+              {t(it.labelKey)}
             </button>
           ))}
         </div>

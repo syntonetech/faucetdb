@@ -12,6 +12,8 @@ import {
 import { SESSION_EXPIRED_EVENT, apiFetch, errorMessage, sessionToken } from '../hooks/useApi';
 import { plural, serverOrigin, shellQuote, timeAgo } from '../lib/format';
 import { DOCS_URL } from '../lib/server';
+import { useI18n } from '../i18n/provider';
+import type { TranslationFunction } from '../i18n';
 
 /* ------------------------------------------------------------------ Types */
 
@@ -173,56 +175,56 @@ interface DeletePrompt {
 }
 
 /** Confirmation wording for a DELETE, matched to what the endpoint removes. */
-function deletePrompt(pathname: string, scope: () => string): DeletePrompt {
+function deletePrompt(pathname: string, scope: () => string, t: TranslationFunction): DeletePrompt {
   const path = pathname.replace(/\/+$/, '');
   const mono = (t: string) => <span class="font-mono text-fg">{t}</span>;
   let m = path.match(/^\/api\/v1\/([^/]+)\/_table\/([^/]+)$/);
   if (m && !RESERVED_SEGMENTS.has(m[1])) {
     const [svc, table] = [safeDecode(m[1]), safeDecode(m[2])];
     return {
-      title: `Delete rows from ${table}?`,
-      body: <>This permanently deletes {scope()} in {mono(svc)}. It cannot be undone.</>,
-      confirmLabel: 'Delete rows',
+      title: t('apiExplorer.deleteRowsTitle', { table }),
+      body: <>{t('apiExplorer.deleteRowsBefore')} {scope()} {t('apiExplorer.deleteRowsIn')} {mono(svc)}. {t('apiExplorer.cannotUndo')}</>,
+      confirmLabel: t('apiExplorer.deleteRows'),
     };
   }
   m = path.match(/^\/api\/v1\/([^/]+)\/_schema\/([^/]+)$/);
   if (m && !RESERVED_SEGMENTS.has(m[1])) {
     const [svc, table] = [safeDecode(m[1]), safeDecode(m[2])];
     return {
-      title: `Drop table ${table}?`,
-      body: <>This drops {mono(table)} from {mono(svc)}, with every row in it. It cannot be undone.</>,
-      confirmLabel: 'Drop table',
+      title: t('apiExplorer.dropTableTitle', { table }),
+      body: <>{t('apiExplorer.dropTableBefore')} {mono(table)} {t('apiExplorer.dropTableFrom')} {mono(svc)}{t('apiExplorer.dropTableAfter')} {t('apiExplorer.cannotUndo')}</>,
+      confirmLabel: t('apiExplorer.dropTable'),
     };
   }
   m = path.match(/^\/api\/v1\/system\/service\/([^/]+)$/);
   if (m) {
     const name = safeDecode(m[1]);
     return {
-      title: `Remove database connection ${name}?`,
-      body: <>Faucet stops serving {mono(`/api/v1/${name}`)} and its MCP tools, and apps that use it start getting errors. The database itself is not changed.</>,
-      confirmLabel: 'Remove database',
+      title: t('apiExplorer.removeConnectionTitle', { name }),
+      body: <>{t('apiExplorer.removeConnectionBefore')} {mono(`/api/v1/${name}`)} {t('apiExplorer.removeConnectionAfter')}</>,
+      confirmLabel: t('apiExplorer.removeDatabase'),
     };
   }
   m = path.match(/^\/api\/v1\/system\/role\/([^/]+)$/);
   if (m) {
     return {
-      title: `Delete role ${safeDecode(m[1])}?`,
-      body: 'API keys that use this role lose the access it gave them. It cannot be undone.',
-      confirmLabel: 'Delete role',
+      title: t('apiExplorer.deleteRoleTitle', { name: safeDecode(m[1]) }),
+      body: t('apiExplorer.deleteRoleHelp'),
+      confirmLabel: t('roles.deleteRole'),
     };
   }
   m = path.match(/^\/api\/v1\/system\/api-key\/([^/]+)$/);
   if (m) {
     return {
-      title: `Revoke API key ${safeDecode(m[1])}?`,
-      body: 'Apps and agents using this key stop working right away. It cannot be undone.',
-      confirmLabel: 'Revoke key',
+      title: t('apiExplorer.revokeKeyTitle', { id: safeDecode(m[1]) }),
+      body: t('apiExplorer.revokeKeyHelp'),
+      confirmLabel: t('apiKeys.revokeKey'),
     };
   }
   return {
-    title: 'Send this DELETE request?',
-    body: <>{mono(`DELETE ${safeDecode(path)}`)} can permanently remove data or settings.</>,
-    confirmLabel: 'Send DELETE',
+    title: t('apiExplorer.sendDeleteTitle'),
+    body: <>{mono(`DELETE ${safeDecode(path)}`)} {t('apiExplorer.sendDeleteHelp')}</>,
+    confirmLabel: t('apiExplorer.sendDelete'),
   };
 }
 
@@ -411,30 +413,30 @@ function formatBytes(n: number): string {
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
-function statusHint(status: number, auth: AuthMode, method: Method, customAuth: boolean): ComponentChildren {
+function statusHint(status: number, auth: AuthMode, method: Method, customAuth: boolean, t: TranslationFunction): ComponentChildren {
   switch (status) {
     case 400:
-      return 'Faucet could not use part of the request. The message says which part; check the query parameters and the body.';
+      return t('apiExplorer.status400');
     case 401:
-      if (customAuth) return 'Faucet did not accept the X-API-Key or Authorization header you added. Check its value, or remove it to send as your admin session.';
+      if (customAuth) return t('apiExplorer.status401Custom');
       return auth === 'key'
-        ? <>Faucet did not accept this API key. Check that you pasted all of it and that it has not been revoked on <a class="text-brand-fg hover:underline" href="/api-keys">API keys</a>.</>
-        : 'Your admin session has expired. Sign in again to keep exploring.';
+        ? <>{t('apiExplorer.status401KeyBefore')} <a class="text-brand-fg hover:underline" href="/api-keys">{t('navigation.apiKeys')}</a>.</>
+        : t('apiExplorer.status401Session');
     case 403:
       return auth === 'key' || customAuth
-        ? <>The key's role does not allow {method} here. Give the role access on <a class="text-brand-fg hover:underline" href="/roles">Roles</a>, or use a different key.</>
-        : 'This database does not accept the request. If it is read-only, only GET requests are allowed.';
+        ? <>{t('apiExplorer.status403KeyBefore', { method })} <a class="text-brand-fg hover:underline" href="/roles">{t('navigation.roles')}</a>{t('apiExplorer.status403KeyAfter')}</>
+        : t('apiExplorer.status403Session');
     case 404:
-      return 'Check the database API name and the table name. Table names are case-sensitive on some databases.';
+      return t('apiExplorer.status404');
     case 405:
-      return `This endpoint does not accept ${method}. Try another method.`;
+      return t('apiExplorer.status405', { method });
     case 409:
-      return 'A row with the same unique value already exists. Change the value or update the existing row instead.';
+      return t('apiExplorer.status409');
     case 429:
-      return 'Too many requests in a short time. Wait a moment and send again.';
+      return t('apiExplorer.status429');
     default:
       return status >= 500
-        ? 'The database or server returned an error. The message has the details from the database.'
+        ? t('apiExplorer.status500')
         : null;
   }
 }
@@ -452,6 +454,7 @@ const FILTER_EXAMPLES = ["status = 'active'", '(age >= 21) AND (country IN (\'US
 /* ================================================================== Page */
 
 export function ApiExplorer() {
+  const { t } = useI18n();
   const [services, setServices] = useState<ServiceRecord[] | null>(null);
   const [servicesError, setServicesError] = useState<string | null>(null);
 
@@ -702,7 +705,7 @@ export function ApiExplorer() {
     }
     if (method === 'DELETE') {
       const scope = () => (param('filter') ? 'every row that matches the filter' : param('ids') ? `the rows with ids ${param('ids')}` : 'the matching rows');
-      const ok = await confirm({ ...deletePrompt(resolved.pathname, scope), danger: true });
+      const ok = await confirm({ ...deletePrompt(resolved.pathname, scope, t), danger: true });
       if (!ok) return;
     }
 
@@ -790,7 +793,7 @@ export function ApiExplorer() {
   ];
   const dbOptions = [
     ...(target.service && !knownService ? [{ value: target.service, label: target.service }] : []),
-    ...(!target.service ? [{ value: '', label: services === null ? 'Loading databases' : 'Choose a database' }] : []),
+    ...(!target.service ? [{ value: '', label: services === null ? t('apiExplorer.loadingDatabases') : t('apiExplorer.chooseDatabase') }] : []),
     ...(services || []).map((s) => ({ value: s.name, label: s.is_active ? s.name : `${s.name} (paused)` })),
   ];
   const needsScope = (method === 'PATCH' || method === 'DELETE') && target.records && !param('filter') && !param('ids');
@@ -799,14 +802,14 @@ export function ApiExplorer() {
   return (
     <div>
       <PageHeader
-        title="API explorer"
-        description="Build a request against any connected database, send it, and copy the same request as code for your app."
-        actions={<ButtonLink href="/openapi.json" external icon="book" variant="secondary">OpenAPI spec</ButtonLink>}
+        title={t('apiExplorer.title')}
+        description={t('apiExplorer.description')}
+        actions={<ButtonLink href="/openapi.json" external icon="book" variant="secondary">{t('common.openapiSpec')}</ButtonLink>}
       />
 
       {servicesError && (
         <div class="mb-4">
-          <Notice tone="bad" title="Could not load your databases">{servicesError}. You can still type a path below.</Notice>
+          <Notice tone="bad" title={t('apiExplorer.databasesFailed')}>{t('apiExplorer.databasesFailedHelp', { error: servicesError })}</Notice>
         </div>
       )}
 
@@ -816,13 +819,13 @@ export function ApiExplorer() {
           <Panel bodyClass="divide-y divide-line">
             <div class="px-4 sm:px-5 py-4 flex flex-col gap-4">
               <div>
-                <label for={ids.url} class="text-sm font-medium text-fg">Request</label>
+                <label for={ids.url} class="text-sm font-medium text-fg">{t('apiExplorer.request')}</label>
                 <div class="mt-1.5 flex flex-col sm:flex-row gap-2">
                   <div class="flex gap-2 sm:contents">
                     <div class="w-[112px] shrink-0">
                       <Select
                         id={ids.method}
-                        aria-label="Method"
+                        aria-label={t('apiExplorer.method')}
                         value={method}
                         onValue={(v) => setMethod(v as Method)}
                         options={METHODS.map((m) => ({ value: m, label: m }))}
@@ -831,7 +834,7 @@ export function ApiExplorer() {
                     </div>
                     <div class="flex-1 sm:order-last sm:flex-none">
                       <Button variant="primary" icon="play" loading={sending} onClick={send} class="w-full sm:w-auto">
-                        Send
+                        {t('apiExplorer.send')}
                       </Button>
                     </div>
                   </div>
@@ -860,25 +863,25 @@ export function ApiExplorer() {
                   <p id={`${ids.url}-hint`} class="mt-1.5 text-xs text-bad" role="alert">{urlError}</p>
                 ) : (
                   <p id={`${ids.url}-hint`} class="mt-1.5 text-xs text-fg-muted">
-                    Edit the path directly for any endpoint. Press <Kbd>Enter</Kbd> in the path, or <Kbd>{MOD_KEY}</Kbd> <Kbd>Enter</Kbd> anywhere, to send.
+                    {t('apiExplorer.pathHelpBefore')} <Kbd>Enter</Kbd> {t('apiExplorer.pathHelpMiddle')} <Kbd>{MOD_KEY}</Kbd> <Kbd>Enter</Kbd> {t('apiExplorer.pathHelpAfter')}
                   </p>
                 )}
               </div>
 
               {services && services.length === 0 && !servicesError ? (
                 <div class="flex flex-wrap items-center justify-between gap-3 px-3.5 py-3 rounded-[8px] bg-panel-2 border border-line">
-                  <p class="text-sm text-fg-muted">Connect a database and its tables show up here, ready to query.</p>
-                  <ButtonLink size="sm" variant="primary" icon="plus" href="/services?add=1">Add database</ButtonLink>
+                  <p class="text-sm text-fg-muted">{t('apiExplorer.noDatabaseHelp')}</p>
+                  <ButtonLink size="sm" variant="primary" icon="plus" href="/services?add=1">{t('services.addDatabase')}</ButtonLink>
                 </div>
               ) : (
                 <div class="grid gap-3 sm:grid-cols-2">
-                  <Field label="Database" htmlFor={ids.db}>
+                  <Field label={t('schema.database')} htmlFor={ids.db}>
                     <Select id={ids.db} value={target.service} onValue={onDatabase} options={dbOptions} disabled={services === null} />
                   </Field>
                   <Field
-                    label="Table"
+                    label={t('schema.tables')}
                     htmlFor={ids.table}
-                    error={tableState?.error ? `Could not list tables: ${tableState.error}` : null}
+                    error={tableState?.error ? t('apiExplorer.tablesFailed', { error: tableState.error }) : null}
                   >
                     <Select id={ids.table} value={target.table} onValue={onTable} options={tableOptions} disabled={!target.service} />
                   </Field>
@@ -887,20 +890,20 @@ export function ApiExplorer() {
 
               {service && (
                 <div class="flex flex-wrap items-center gap-x-1 gap-y-1 -ml-1">
-                  <span class="text-sm text-fg-muted ml-1 mr-1">Other endpoints</span>
+                  <span class="text-sm text-fg-muted ml-1 mr-1">{t('apiExplorer.otherEndpoints')}</span>
                   {target.table && (
-                    <Button size="sm" variant="ghost" onClick={() => goTo(servicePath(service.name, `_schema/${encodeURIComponent(target.table)}`))}>Table schema</Button>
+                    <Button size="sm" variant="ghost" onClick={() => goTo(servicePath(service.name, `_schema/${encodeURIComponent(target.table)}`))}>{t('apiExplorer.tableSchema')}</Button>
                   )}
-                  <Button size="sm" variant="ghost" onClick={() => goTo(servicePath(service.name, '_schema'))}>Full schema</Button>
-                  <Button size="sm" variant="ghost" onClick={() => goTo(servicePath(service.name, '_proc'))}>Procedures</Button>
-                  <Button size="sm" variant="ghost" onClick={() => goTo(servicePath(service.name, '_doc'))}>OpenAPI for {service.name}</Button>
-                  {service.read_only && <span class="ml-1"><Tag>Read-only</Tag></span>}
+                  <Button size="sm" variant="ghost" onClick={() => goTo(servicePath(service.name, '_schema'))}>{t('apiExplorer.fullSchema')}</Button>
+                  <Button size="sm" variant="ghost" onClick={() => goTo(servicePath(service.name, '_proc'))}>{t('apiExplorer.procedures')}</Button>
+                  <Button size="sm" variant="ghost" onClick={() => goTo(servicePath(service.name, '_doc'))}>{t('apiExplorer.openapiFor', { name: service.name })}</Button>
+                  {service.read_only && <span class="ml-1"><Tag>{t('database.readOnly')}</Tag></span>}
                 </div>
               )}
 
               {service?.read_only && method !== 'GET' && (
-                <Notice tone="warn" title="This database is read-only">
-                  Faucet rejects {method} requests to {service.name}. Turn off read-only on the <a class="text-brand-fg hover:underline" href="/services">Databases</a> page to allow writes.
+                <Notice tone="warn" title={t('apiExplorer.readOnlyTitle')}>
+                  {t('apiExplorer.readOnlyHelpBefore', { method, name: service.name })} <a class="text-brand-fg hover:underline" href="/services">{t('navigation.services')}</a> {t('apiExplorer.readOnlyHelpAfter')}
                 </Notice>
               )}
             </div>
@@ -909,26 +912,26 @@ export function ApiExplorer() {
             {target.records && (
               <div class="px-4 sm:px-5 py-4 flex flex-col gap-4">
                 <SectionTitle
-                  title="Query parameters"
-                  hint={method === 'GET' ? 'Each field adds a parameter to the path above.' : undefined}
+                  title={t('apiExplorer.queryParameters')}
+                  hint={method === 'GET' ? t('apiExplorer.fieldParameterHelp') : undefined}
                 />
 
                 {(method === 'GET' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') && (
                   <Field
-                    label="Filter"
+                    label={t('apiExplorer.filter')}
                     htmlFor={ids.filter}
                     optional={method === 'GET' || method === 'PUT'}
                     hint={
                       <>
-                        {method === 'PUT' && 'Used only for records in the body that have no id field. '}
-                        Like a SQL WHERE clause; values are always sent as bound parameters.{' '}
-                        <a class="text-brand-fg hover:underline" href={`${DOCS_URL}/filter-syntax`} target="_blank" rel="noopener noreferrer">Filter syntax</a>
+                        {method === 'PUT' && t('apiExplorer.filterPutHelp')}{' '}
+                        {t('apiExplorer.filterHelp')}{' '}
+                        <a class="text-brand-fg hover:underline" href={`${DOCS_URL}/filter-syntax`} target="_blank" rel="noopener noreferrer">{t('apiExplorer.filterSyntax')}</a>
                       </>
                     }
                   >
                     <Input id={ids.filter} mono value={param('filter')} onValue={(v) => updateParam('filter', v)} placeholder="status = 'active'" spellcheck={false} autocomplete="off" />
                     <div class="flex flex-wrap items-center gap-1.5">
-                      <span class="text-xs text-fg-faint">Examples</span>
+                      <span class="text-xs text-fg-faint">{t('common.examples')}</span>
                       {FILTER_EXAMPLES.map((ex) => (
                         <button
                           key={ex}
@@ -946,22 +949,22 @@ export function ApiExplorer() {
                 {method === 'GET' && (
                   <>
                     <div class="grid gap-3 sm:grid-cols-2">
-                      <Field label="Fields" htmlFor={ids.fields} optional hint="Comma-separated columns. Aggregates such as COUNT(*) work too.">
+                      <Field label={t('apiExplorer.fields')} htmlFor={ids.fields} optional hint={t('apiExplorer.fieldsHelp')}>
                         <Input id={ids.fields} mono value={param('fields')} onValue={(v) => updateParam('fields', v)} placeholder="id,name" spellcheck={false} autocomplete="off" />
                       </Field>
-                      <Field label="Order" htmlFor={ids.order} optional hint="Column, then ASC or DESC. Separate several with commas.">
+                      <Field label={t('apiExplorer.order')} htmlFor={ids.order} optional hint={t('apiExplorer.orderHelp')}>
                         <Input id={ids.order} mono value={param('order')} onValue={(v) => updateParam('order', v)} placeholder="created_at DESC" spellcheck={false} autocomplete="off" />
                       </Field>
-                      <Field label="Limit" htmlFor={ids.limit} optional hint="Rows per page. Default 25, maximum 1000.">
+                      <Field label={t('apiExplorer.limit')} htmlFor={ids.limit} optional hint={t('apiExplorer.limitHelp')}>
                         <Input id={ids.limit} type="number" min={0} max={1000} value={param('limit')} onValue={(v) => updateParam('limit', v)} placeholder="25" />
                       </Field>
-                      <Field label="Offset" htmlFor={ids.offset} optional hint="Rows to skip, for the next page.">
+                      <Field label={t('apiExplorer.offset')} htmlFor={ids.offset} optional hint={t('apiExplorer.offsetHelp')}>
                         <Input id={ids.offset} type="number" min={0} value={param('offset')} onValue={(v) => updateParam('offset', v)} placeholder="0" />
                       </Field>
                     </div>
                     {columns && columns.length > 0 && (
-                      <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label="Pick columns for fields">
-                        <span class="text-xs text-fg-faint mr-0.5">Columns</span>
+                      <div class="flex flex-wrap items-center gap-1.5" role="group" aria-label={t('apiExplorer.pickColumns')}>
+                        <span class="text-xs text-fg-faint mr-0.5">{t('apiExplorer.columns')}</span>
                         {columns.slice(0, 40).map((c) => {
                           const on = fieldList.includes(c.name);
                           return (
@@ -984,34 +987,34 @@ export function ApiExplorer() {
                     <Switch
                       checked={param('include_count') === 'true'}
                       onChange={(v) => updateParam('include_count', v ? 'true' : '')}
-                      label="Include total count"
-                      description="Adds meta.total, the number of rows that match the filter, for pagination."
+                      label={t('apiExplorer.includeCount')}
+                      description={t('apiExplorer.includeCountHelp')}
                     />
                   </>
                 )}
 
                 {(method === 'PATCH' || method === 'DELETE') && (
-                  <Field label="IDs" htmlFor={ids.idsParam} optional hint={'Comma-separated values of the "id" column. Use this or a filter.'}>
+                  <Field label={t('apiExplorer.ids')} htmlFor={ids.idsParam} optional hint={t('apiExplorer.idsHelp')}>
                     <Input id={ids.idsParam} mono value={param('ids')} onValue={(v) => updateParam('ids', v)} placeholder="1,2,3" spellcheck={false} autocomplete="off" />
                   </Field>
                 )}
 
                 {needsScope && (
-                  <Notice tone="warn" title={`Add a filter or IDs`}>
-                    Faucet refuses to {method === 'PATCH' ? 'update' : 'delete'} every row in a table, so this request returns 400 until you choose which rows it affects.
+                  <Notice tone="warn" title={t('apiExplorer.scopeRequired')}>
+                    {t('apiExplorer.scopeRequiredHelp', { method: method === 'PATCH' ? t('apiExplorer.update') : t('common.delete') })}
                   </Notice>
                 )}
 
                 {(method === 'POST' || method === 'PUT') && (
                   <Field
-                    label="When a row fails"
+                    label={t('apiExplorer.rowFailure')}
                     htmlFor={ids.batch}
                     hint={
                       param('rollback') === 'true'
-                        ? 'Runs in one transaction. If any row fails, nothing is saved.'
+                        ? t('apiExplorer.rollbackHelp')
                         : param('continue') === 'true'
-                          ? 'Tries every row and reports which ones failed. Rows that worked are saved.'
-                          : 'Stops at the first failure. Rows before it stay saved.'
+                          ? t('apiExplorer.continueHelp')
+                          : t('apiExplorer.stopHelp')
                     }
                   >
                     <Select
@@ -1022,9 +1025,9 @@ export function ApiExplorer() {
                         return v ? setParam(cleared, v, 'true') : cleared;
                       })}
                       options={[
-                        { value: '', label: 'Stop at the first error' },
-                        { value: 'rollback', label: 'Save all rows or none' },
-                        { value: 'continue', label: 'Keep going and report each row' },
+                        { value: '', label: t('apiExplorer.stopOnError') },
+                        { value: 'rollback', label: t('apiExplorer.allOrNone') },
+                        { value: 'continue', label: t('apiExplorer.continueRows') },
                       ]}
                     />
                   </Field>
@@ -1036,7 +1039,7 @@ export function ApiExplorer() {
             {hasBody && (
               <div class="px-4 sm:px-5 py-4 flex flex-col gap-2">
                 <div class="flex flex-wrap items-center justify-between gap-2">
-                  <label for={ids.body} class="text-sm font-medium text-fg">Body</label>
+                  <label for={ids.body} class="text-sm font-medium text-fg">{t('apiExplorer.body')}</label>
                   <div class="flex items-center gap-1">
                     <Button
                       size="sm"
@@ -1044,7 +1047,7 @@ export function ApiExplorer() {
                       disabled={!bodyCheck.ok}
                       onClick={() => setBody(JSON.stringify(bodyCheck.parsed, null, 2))}
                     >
-                      Format
+                      {t('apiExplorer.format')}
                     </Button>
                     <Button
                       size="sm"
@@ -1056,7 +1059,7 @@ export function ApiExplorer() {
                         setBody(ex);
                       }}
                     >
-                      Reset to example
+                      {t('apiExplorer.resetExample')}
                     </Button>
                   </div>
                 </div>
@@ -1075,21 +1078,21 @@ export function ApiExplorer() {
                   {bodyCheck.error ? (
                     <p class="text-xs text-bad" role="alert">
                       <Icon name="alert" size={12} class="inline -mt-0.5 mr-1" />
-                      Not valid JSON: {bodyCheck.error}. Fix it to send.
+                      {t('apiExplorer.invalidJson', { error: bodyCheck.error })}
                     </p>
                   ) : bodyCheck.ok ? (
                     <p class="text-xs text-ok">
                       <Icon name="check" size={12} class="inline -mt-0.5 mr-1" />
-                      Valid JSON
+                      {t('apiExplorer.validJson')}
                     </p>
                   ) : (
-                    <p class="text-xs text-fg-muted">Empty body. Nothing is sent.</p>
+                    <p class="text-xs text-fg-muted">{t('apiExplorer.emptyBody')}</p>
                   )}
                   <p class="text-xs text-fg-muted">
-                    {method === 'POST' && <>Send one object, an array of objects, or <code class="font-mono">{'{"resource": [...]}'}</code> to insert several rows at once.</>}
-                    {method === 'PUT' && <>Each record replaces the row whose <code class="font-mono">id</code> it carries. Records without an <code class="font-mono">id</code> update the rows the filter selects.</>}
-                    {method === 'PATCH' && <>One object with only the fields to change. It applies to every row the filter or IDs select.</>}
-                    {columns === null && target.records ? ' Loading columns for a better example.' : ''}
+                    {method === 'POST' && t('apiExplorer.postBodyHelp')}
+                    {method === 'PUT' && t('apiExplorer.putBodyHelp')}
+                    {method === 'PATCH' && t('apiExplorer.patchBodyHelp')}
+                    {columns === null && target.records ? ` ${t('apiExplorer.loadingColumnsHelp')}` : ''}
                   </p>
                 </div>
               </div>
@@ -1098,31 +1101,30 @@ export function ApiExplorer() {
             {/* ------------------------------------------ Auth + headers */}
             <div class="px-4 sm:px-5 py-4 flex flex-col gap-3">
               <div class="flex flex-wrap items-center justify-between gap-3">
-                <span class="text-sm font-medium text-fg">Send as</span>
+                <span class="text-sm font-medium text-fg">{t('apiExplorer.sendAs')}</span>
                 <Segmented<AuthMode>
-                  label="Send as"
+                  label={t('apiExplorer.sendAs')}
                   value={auth}
                   onChange={(v) => {
                     setAuth(v);
                     setKeyError(null);
                   }}
                   options={[
-                    { value: 'session', label: 'My admin session' },
-                    { value: 'key', label: 'API key' },
+                    { value: 'session', label: t('apiExplorer.adminSession') },
+                    { value: 'key', label: t('apiKeys.apiKey') },
                   ]}
                 />
               </div>
               {auth === 'session' ? (
                 <p class="text-sm text-fg-muted">
-                  Your admin session can reach every database and table. Apps and agents should send an API key in the{' '}
-                  <code class="font-mono text-fg">X-API-Key</code> header so its role limits what they can do. Switch to API key to test exactly what a key can see.
+                  {t('apiExplorer.adminSessionHelpBefore')} <code class="font-mono text-fg">X-API-Key</code> {t('apiExplorer.adminSessionHelpAfter')}
                 </p>
               ) : (
                 <Field
-                  label="API key"
+                  label={t('apiKeys.apiKey')}
                   htmlFor={ids.key}
                   error={keyError}
-                  hint={<>Kept in this tab only and never saved. Don't have one? <a class="text-brand-fg hover:underline" href="/api-keys">Create a key</a>.</>}
+                  hint={<>{t('apiExplorer.keyHintBefore')} <a class="text-brand-fg hover:underline" href="/api-keys">{t('apiKeys.createKey')}</a>.</>}
                 >
                   <PasswordInput
                     id={ids.key}
@@ -1143,8 +1145,8 @@ export function ApiExplorer() {
               <div class="flex flex-col gap-2 pt-1">
                 <div class="flex items-center justify-between gap-2">
                   <span class="text-sm font-medium text-fg">
-                    Extra headers
-                    {extraHeaders.length === 0 && <span class="font-normal text-fg-faint"> (optional)</span>}
+                    {t('apiExplorer.extraHeaders')}
+                    {extraHeaders.length === 0 && <span class="font-normal text-fg-faint"> ({t('common.optional')})</span>}
                   </span>
                   <Button
                     size="sm"
@@ -1152,12 +1154,12 @@ export function ApiExplorer() {
                     icon="plus"
                     onClick={() => setExtraHeaders((h) => [...h, { id: ++headerSeq.current, name: '', value: '' }])}
                   >
-                    Add header
+                    {t('apiExplorer.addHeader')}
                   </Button>
                 </div>
                 {extraHeaders.length === 0 ? (
                   <p class="text-xs text-fg-muted">
-                    For example <code class="font-mono">Accept: application/x-ndjson</code> streams GET results one row per line.
+                    {t('apiExplorer.extraHeadersExampleBefore')} <code class="font-mono">Accept: application/x-ndjson</code> {t('apiExplorer.extraHeadersExampleAfter')}
                   </p>
                 ) : (
                   extraHeaders.map((h, i) => (
@@ -1203,13 +1205,13 @@ export function ApiExplorer() {
 
           {/* -------------------------------------------- Copy as code */}
           <Panel
-            title="Copy as code"
+            title={t('apiExplorer.copyAsCode')}
             description={
               built.adminToken
-                ? <>These endpoints need an admin session token, not an API key. Set <code class="font-mono">{ADMIN_TOKEN_ENV}</code> to the token that signing in with <code class="font-mono">POST /api/v1/system/admin/session</code> returns. Tokens expire, so apps should not rely on them.</>
+                ? <>{t('apiExplorer.adminTokenHelpBefore')} <code class="font-mono">{ADMIN_TOKEN_ENV}</code> {t('apiExplorer.adminTokenHelpAfter')}</>
                 : auth === 'key' && apiKey.trim() && !hasUserAuthHeader(extraHeaders)
-                ? 'Includes the API key you entered. Treat the copied code like a password.'
-                : <>Replace <code class="font-mono">YOUR_API_KEY</code> with a key from <a class="text-brand-fg hover:underline" href="/api-keys">API keys</a>. Admin session tokens expire, so apps should not use them.</>
+                ? t('apiExplorer.enteredKeyWarning')
+                : <>{t('apiExplorer.replaceKeyBefore')} <code class="font-mono">YOUR_API_KEY</code> {t('apiExplorer.replaceKeyMiddle')} <a class="text-brand-fg hover:underline" href="/api-keys">{t('navigation.apiKeys')}</a>. {t('apiExplorer.replaceKeyAfter')}</>
             }
             bodyClass="p-4 sm:p-5"
           >
@@ -1219,13 +1221,13 @@ export function ApiExplorer() {
 
         {/* -------------------------------------------- Recent requests */}
         <Panel
-          title="Recent requests"
-          actions={history.length > 0 ? <Button size="sm" variant="ghost" onClick={clearHistory}>Clear history</Button> : undefined}
+          title={t('apiExplorer.recentRequests')}
+          actions={history.length > 0 ? <Button size="sm" variant="ghost" onClick={clearHistory}>{t('apiExplorer.clearHistory')}</Button> : undefined}
           class="lg:sticky lg:top-6"
         >
           {history.length === 0 ? (
             <p class="px-5 py-4 text-sm text-fg-muted">
-              Requests you send show up here so you can run them again. Only the method and path are kept, never keys or bodies.
+              {t('apiExplorer.historyHelp')}
             </p>
           ) : (
             <ul class="divide-y divide-line">
@@ -1273,9 +1275,10 @@ function SectionTitle({ title, hint }: { title: string; hint?: string }) {
 function ResponsePanel({ result, sending, tab, onTab, auth }: {
   result: Result | null; sending: boolean; tab: 'body' | 'headers'; onTab: (t: 'body' | 'headers') => void; auth: AuthMode;
 }) {
+  const { t } = useI18n();
   if (!result) {
     return (
-      <Panel title="Response">
+      <Panel title={t('apiExplorer.response')}>
         {sending ? (
           <div class="px-5 py-6 flex flex-col gap-2.5">
             <Skeleton class="h-4 w-40" />
@@ -1288,8 +1291,8 @@ function ResponsePanel({ result, sending, tab, onTab, auth }: {
               <Icon name="terminal" size={18} />
             </span>
             <div>
-              <p class="text-base font-medium text-fg">No response yet</p>
-              <p class="text-sm text-fg-muted mt-0.5">Press Send to run the request. The status, timing, body and headers appear here.</p>
+              <p class="text-base font-medium text-fg">{t('apiExplorer.noResponse')}</p>
+              <p class="text-sm text-fg-muted mt-0.5">{t('apiExplorer.responseHelp')}</p>
             </div>
           </div>
         )}
@@ -1299,10 +1302,10 @@ function ResponsePanel({ result, sending, tab, onTab, auth }: {
 
   if (result.kind === 'network') {
     return (
-      <Panel title="Response" actions={sending ? <Spinner /> : undefined}>
+      <Panel title={t('apiExplorer.response')} actions={sending ? <Spinner /> : undefined}>
         <div class="p-4 sm:p-5">
-          <Notice tone="bad" title="Faucet did not respond">
-            The request to <span class="font-mono text-fg">{result.url}</span> never reached a response after {result.ms} ms. Check that the Faucet server is still running and that this browser can reach it, then send again.
+          <Notice tone="bad" title={t('apiExplorer.didNotRespond')}>
+            {t('apiExplorer.networkErrorBefore')} <span class="font-mono text-fg">{result.url}</span> {t('apiExplorer.networkErrorAfter', { ms: result.ms })}
           </Notice>
         </div>
       </Panel>
@@ -1311,7 +1314,7 @@ function ResponsePanel({ result, sending, tab, onTab, auth }: {
 
   const tone = statusTone(result.status);
   const message = errorMessageFrom(result.json);
-  const hint = result.status >= 400 ? statusHint(result.status, auth, result.method, result.customAuth) : null;
+  const hint = result.status >= 400 ? statusHint(result.status, auth, result.method, result.customAuth, t) : null;
   const meta = (result.json as { meta?: { count?: number; total?: number } } | null)?.meta;
   const rows = result.isJson && Array.isArray((result.json as { resource?: unknown })?.resource)
     ? ((result.json as { resource: unknown[] }).resource.length)
@@ -1320,11 +1323,11 @@ function ResponsePanel({ result, sending, tab, onTab, auth }: {
 
   return (
     <Panel
-      title="Response"
+      title={t('apiExplorer.response')}
       actions={
         <>
           {sending && <Spinner />}
-          {result.text && <CopyButton text={copyText} label="Copy body" />}
+          {result.text && <CopyButton text={copyText} label={t('apiExplorer.copyBody')} />}
         </>
       }
     >
@@ -1337,8 +1340,8 @@ function ResponsePanel({ result, sending, tab, onTab, auth }: {
           <span class="text-sm text-fg-muted">{formatBytes(result.size)}</span>
           {rows !== null && result.status < 300 && (
             <span class="text-sm text-fg-muted">
-              {plural(rows, 'row')}
-              {typeof meta?.total === 'number' && <> of {meta.total.toLocaleString()}</>}
+              {t('common.rows', { count: rows })}
+              {typeof meta?.total === 'number' && <> {t('apiExplorer.of')} {meta.total.toLocaleString()}</>}
             </span>
           )}
           <span class="text-sm text-fg-faint font-mono truncate min-w-0 basis-full sm:basis-auto sm:flex-1 sm:text-right">
@@ -1359,8 +1362,8 @@ function ResponsePanel({ result, sending, tab, onTab, auth }: {
           value={tab}
           onChange={onTab}
           tabs={[
-            { value: 'body', label: 'Body' },
-            { value: 'headers', label: <>Headers <span class="text-fg-faint font-normal">{result.headers.length}</span></> },
+            { value: 'body', label: t('apiExplorer.body') },
+            { value: 'headers', label: <>{t('apiExplorer.headers')} <span class="text-fg-faint font-normal">{result.headers.length}</span></> },
           ]}
         />
 
@@ -1371,7 +1374,7 @@ function ResponsePanel({ result, sending, tab, onTab, auth }: {
             ) : result.text ? (
               <pre class="px-4 sm:px-5 py-3.5 font-mono text-[12.5px] leading-[20px] text-fg whitespace-pre-wrap break-words">{result.text}</pre>
             ) : (
-              <p class="px-4 sm:px-5 py-4 text-sm text-fg-muted">The response has no body.</p>
+              <p class="px-4 sm:px-5 py-4 text-sm text-fg-muted">{t('apiExplorer.noBody')}</p>
             )
           ) : (
             <dl class="divide-y divide-line">

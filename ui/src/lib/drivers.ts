@@ -19,7 +19,7 @@ export type ConnectionKind = 'network' | 'file' | 'snowflake';
 
 export interface TlsOption {
   value: string;
-  label: string;
+  labelKey: string;
 }
 
 export interface Engine {
@@ -32,10 +32,10 @@ export interface Engine {
   kind: ConnectionKind;
   defaultPort?: number;
   /** Label for the "database" field (Oracle calls it a service name). */
-  databaseLabel: string;
+  databaseLabelKey: string;
   databasePlaceholder: string;
   userPlaceholder?: string;
-  tls?: { label: string; hint: string; options: TlsOption[] };
+  tls?: { labelKey: string; hintKey: string; options: TlsOption[] };
   /** Schema exposed by default when left blank, shown as a placeholder. */
   defaultSchema?: string;
   dsnExample: string;
@@ -49,17 +49,17 @@ export const ENGINES: Engine[] = [
     logo: pgLogo,
     kind: 'network',
     defaultPort: 5432,
-    databaseLabel: 'Database',
+    databaseLabelKey: 'database.database',
     databasePlaceholder: 'app',
     userPlaceholder: 'postgres',
     tls: {
-      label: 'SSL mode',
-      hint: 'Use "Require" for hosted databases such as RDS, Supabase or Neon.',
+      labelKey: 'database.tls.sslMode',
+      hintKey: 'database.tls.postgresHelp',
       options: [
-        { value: '', label: 'Prefer (default)' },
-        { value: 'disable', label: 'Disable' },
-        { value: 'require', label: 'Require' },
-        { value: 'verify-full', label: 'Verify full' },
+        { value: '', labelKey: 'database.tls.preferDefault' },
+        { value: 'disable', labelKey: 'database.tls.disable' },
+        { value: 'require', labelKey: 'database.tls.require' },
+        { value: 'verify-full', labelKey: 'database.tls.verifyFull' },
       ],
     },
     defaultSchema: 'public',
@@ -72,17 +72,17 @@ export const ENGINES: Engine[] = [
     logo: mysqlLogo,
     kind: 'network',
     defaultPort: 3306,
-    databaseLabel: 'Database',
+    databaseLabelKey: 'database.database',
     databasePlaceholder: 'app',
     userPlaceholder: 'root',
     tls: {
-      label: 'TLS',
-      hint: 'Use "Required" for PlanetScale, RDS and other hosted MySQL.',
+      labelKey: 'database.tls.tls',
+      hintKey: 'database.tls.mysqlHelp',
       options: [
-        { value: '', label: 'Off' },
-        { value: 'preferred', label: 'Preferred' },
-        { value: 'true', label: 'Required' },
-        { value: 'skip-verify', label: 'Required, skip verification' },
+        { value: '', labelKey: 'database.tls.off' },
+        { value: 'preferred', labelKey: 'database.tls.preferred' },
+        { value: 'true', labelKey: 'database.tls.required' },
+        { value: 'skip-verify', labelKey: 'database.tls.requiredSkipVerify' },
       ],
     },
     dsnExample: 'user:password@tcp(localhost:3306)/app?parseTime=true',
@@ -94,17 +94,17 @@ export const ENGINES: Engine[] = [
     logo: mariadbLogo,
     kind: 'network',
     defaultPort: 3306,
-    databaseLabel: 'Database',
+    databaseLabelKey: 'database.database',
     databasePlaceholder: 'app',
     userPlaceholder: 'root',
     tls: {
-      label: 'TLS',
-      hint: 'Use "Required" for hosted MariaDB such as SkySQL or RDS.',
+      labelKey: 'database.tls.tls',
+      hintKey: 'database.tls.mariaDbHelp',
       options: [
-        { value: '', label: 'Off' },
-        { value: 'preferred', label: 'Preferred' },
-        { value: 'true', label: 'Required' },
-        { value: 'skip-verify', label: 'Required, skip verification' },
+        { value: '', labelKey: 'database.tls.off' },
+        { value: 'preferred', labelKey: 'database.tls.preferred' },
+        { value: 'true', labelKey: 'database.tls.required' },
+        { value: 'skip-verify', labelKey: 'database.tls.requiredSkipVerify' },
       ],
     },
     dsnExample: 'user:password@tcp(localhost:3306)/app?parseTime=true',
@@ -116,16 +116,16 @@ export const ENGINES: Engine[] = [
     logo: mssqlLogo,
     kind: 'network',
     defaultPort: 1433,
-    databaseLabel: 'Database',
+    databaseLabelKey: 'database.database',
     databasePlaceholder: 'master',
     userPlaceholder: 'sa',
     tls: {
-      label: 'Encryption',
-      hint: 'Azure SQL requires "On".',
+      labelKey: 'database.tls.encryption',
+      hintKey: 'database.tls.sqlServerHelp',
       options: [
-        { value: '', label: 'Driver default' },
-        { value: 'disable', label: 'Off' },
-        { value: 'true', label: 'On' },
+        { value: '', labelKey: 'database.tls.driverDefault' },
+        { value: 'disable', labelKey: 'database.tls.off' },
+        { value: 'true', labelKey: 'database.tls.on' },
       ],
     },
     defaultSchema: 'dbo',
@@ -139,15 +139,15 @@ export const ENGINES: Engine[] = [
     wide: true,
     kind: 'network',
     defaultPort: 1521,
-    databaseLabel: 'Service name',
+    databaseLabelKey: 'database.serviceName',
     databasePlaceholder: 'FREEPDB1',
     userPlaceholder: 'app',
     tls: {
-      label: 'TLS',
-      hint: 'Oracle Autonomous Database (TCPS, usually port 1522) requires TLS.',
+      labelKey: 'database.tls.tls',
+      hintKey: 'database.tls.oracleHelp',
       options: [
-        { value: '', label: 'Off' },
-        { value: 'true', label: 'On' },
+        { value: '', labelKey: 'database.tls.off' },
+        { value: 'true', labelKey: 'database.tls.on' },
       ],
     },
     dsnExample: 'oracle://user:password@localhost:1521/FREEPDB1',
@@ -158,7 +158,7 @@ export const ENGINES: Engine[] = [
     label: 'SQLite',
     logo: sqliteLogo,
     kind: 'file',
-    databaseLabel: 'File path',
+    databaseLabelKey: 'database.filePath',
     databasePlaceholder: '/data/app.db',
     dsnExample: '/data/app.db',
   },
@@ -168,7 +168,7 @@ export const ENGINES: Engine[] = [
     label: 'Snowflake',
     logo: snowflakeLogo,
     kind: 'snowflake',
-    databaseLabel: 'Database',
+    databaseLabelKey: 'database.database',
     databasePlaceholder: 'ANALYTICS',
     userPlaceholder: 'FAUCET_SVC',
     defaultSchema: 'PUBLIC',
