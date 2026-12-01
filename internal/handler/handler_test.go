@@ -46,6 +46,7 @@ func newTestEnv(t *testing.T) *testEnv {
 	authSvc := service.NewAuthService(store, testJWTSecret)
 	registry := connector.NewRegistry()
 	registry.RegisterDriver("sqlite", func() connector.Connector { return sqlite.New() })
+	t.Cleanup(registry.CloseAll)
 	sysHandler := NewSystemHandler(store, authSvc, registry)
 
 	// Mount routes without auth middleware for direct handler testing.

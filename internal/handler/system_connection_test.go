@@ -191,6 +191,9 @@ func TestProbeConnection_SQLiteMissingFileIsNotCreated(t *testing.T) {
 func TestProbeConnection_EditWithBlankDSNUsesStoredOne(t *testing.T) {
 	env := newTestEnv(t)
 	path := newSQLiteFile(t)
+	// The service handler opens a persistent connector for the temporary file.
+	// Close it before TempDir's cleanup removes the file on Windows.
+	t.Cleanup(env.handler.registry.CloseAll)
 	rr := env.do(t, "POST", "/api/v1/system/service", toJSON(t, map[string]interface{}{
 		"name": "shop", "driver": "sqlite", "dsn": path, "is_active": true,
 	}))
@@ -204,6 +207,7 @@ func TestProbeConnection_EditWithBlankDSNUsesStoredOne(t *testing.T) {
 func TestTestConnection_PausedServiceStaysPaused(t *testing.T) {
 	env := newTestEnv(t)
 	path := newSQLiteFile(t)
+	t.Cleanup(env.handler.registry.CloseAll)
 	rr := env.do(t, "POST", "/api/v1/system/service", toJSON(t, map[string]interface{}{
 		"name": "shop", "driver": "sqlite", "dsn": path,
 	}))
