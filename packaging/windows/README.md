@@ -1,40 +1,40 @@
 # Faucet v0.1.15-syntone.1 for Windows
 
-Private enterprise candidate based on Faucet v0.1.15. It is built with
-Go 1.27.4 for Windows amd64. The exact source commit and build time are shown
-by `faucet.exe version` and recorded in `sbom.json`. The package contains one
-standalone `faucet.exe` with the admin UI embedded; Node.js is not required on
-the target server.
+Private enterprise candidate based on Faucet v0.1.15 for Windows amd64. It
+contains a standalone `faucet.exe` with the admin UI embedded; Node.js is not
+needed on the server. Run `faucet.exe version` to see the source commit.
+
+## Package files
+
+- `faucet.exe`: application
+- `Start.bat` and `web.config`: IIS HttpPlatformHandler startup
+- `faucet.yaml.example`: secret-free configuration template
+- `nginx-location.conf`: reverse proxy template; replace its allowIP include
+  path with the site's reviewed ACL
+- `checksums.txt` and `sbom.json`: SHA-256 inventory and CycloneDX 1.6 SBOM
+- `LICENSE` and `NOTICE`: upstream license and notices
 
 ## Install
 
-1. Copy the package files to `D:\Faucet\Web`.
-2. Create `D:\Faucet\Config`, `D:\Faucet\Data`, `D:\Faucet\Logs`, and
-   `D:\Faucet\Backup` outside the Web directory.
-3. Copy `faucet.yaml.example` to `D:\Faucet\Config\faucet.yaml`.
-4. Set `FAUCET_AUTH_JWT_SECRET` in a protected machine or application-pool
-   environment. Do not put production credentials in the Web directory.
-5. Install IIS HttpPlatformHandler and configure a dedicated `Faucet` app pool
-   as described in `WINDOWS-DEPLOYMENT.md`.
-6. Copy `web.config` and `Start.bat` to `D:\Faucet\Web`.
-7. Configure Nginx with `nginx-location.conf`, replace its allowIP include
-   path with the site's existing reviewed ACL, then run `nginx -t`.
+1. Copy package files to `D:\Faucet\Web`; create `Config`, `Data`, `Logs`,
+   and `Backup` directories outside `Web`.
+2. Copy `faucet.yaml.example` to `D:\Faucet\Config\faucet.yaml` and set
+   `FAUCET_AUTH_JWT_SECRET` in a protected machine or app-pool environment.
+3. Install IIS HttpPlatformHandler, create a dedicated 64-bit app pool, and
+   grant it Read/Execute on `Web` and Modify only on `Config`, `Data`, and
+   `Logs`. Keep production secrets and data outside `Web`.
+4. Use the supplied `web.config` and `Start.bat`. The batch file binds Faucet
+   to `127.0.0.1` and uses `HTTP_PLATFORM_PORT`; do not launch the exe directly
+   through IIS because of the Windows no-console workaround.
+5. Configure Nginx with `nginx-location.conf`, update the allowIP include path,
+   then run `nginx -t`. The `http2 on` directive requires Nginx 1.25.1+.
 
-The package deliberately contains no database configuration, API key, admin
-password, JWT secret, production SQLite database, or test credential.
+## Security and field checks
 
-## Security behavior
-
-`/mcp` accepts exactly one valid `X-API-Key`; administrator JWTs are rejected.
-Configure a least-privilege role and database account before exposing the
-endpoint. CORS and browser Origins are disabled unless explicitly allowlisted.
-Raw SQL remains subject to the service's existing `raw_sql_allowed` setting,
-role permissions, and the database account's native privileges.
-
-This is a deployment candidate, not approval to expose the service publicly.
-Complete all gates in the accompanying Windows/Nginx field checklist first.
-
-## Integrity and upstream license
-
-Verify `faucet.exe` using `checksums.txt`. `sbom.json` is the CycloneDX 1.6
-dependency inventory. This fork retains the upstream MIT license in `LICENSE`.
+`/mcp` accepts one valid `X-API-Key`; administrator JWTs are rejected. Keep
+Origins empty unless required and explicitly allowlisted. Raw SQL remains
+subject to `raw_sql_allowed`, role permissions, and database-native privileges.
+This candidate has only been smoke-tested locally. Before public access, verify
+IIS lifecycle, Nginx/TLS/firewall boundaries, MCP/SSE with the actual client,
+and SQL Server/PostgreSQL against isolated instances. This package is not
+approval to expose the service publicly.
