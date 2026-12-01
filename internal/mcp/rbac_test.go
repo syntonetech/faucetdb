@@ -767,7 +767,7 @@ func TestMCPRBAC_NoServiceDisclosure(t *testing.T) {
 		}
 
 		// The writer role may access "nope" by wildcard, so it reaches the
-		// registry lookup and is offered the services it can see.
+		// registry lookup and receives a safe, role-scoped hint.
 		_, err = s.handleSchemaResource(env.ctxFor(t, "writer"), req)
 		if err == nil {
 			t.Fatal("expected error for unknown service, got nil")

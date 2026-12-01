@@ -16,6 +16,8 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 
 	"github.com/faucetdb/faucet/internal/config"
+	"github.com/faucetdb/faucet/internal/connector"
+	"github.com/faucetdb/faucet/internal/connector/sqlite"
 	"github.com/faucetdb/faucet/internal/model"
 )
 
@@ -223,6 +225,33 @@ func TestMCPReauthenticatesAndUsesCurrentRoleForSessionRequests(t *testing.T) {
 	}
 	if _, err := clientB.ListTools(ctx, mcp.ListToolsRequest{}); err == nil {
 		t.Fatal("revoked key continued to use its existing session")
+	}
+}
+
+func TestMCPUnavailableServiceErrorDoesNotLeakOtherConnectedServices(t *testing.T) {
+	env := setupMCPRBACEnv(t)
+	key := createRoleWithKey(t, env, "demo-only", "faucet_mcp_demo_only_key_00000001", []model.RoleAccess{{ServiceName: mcpRBACService, Component: "*", VerbMask: model.VerbGet}})
+	if err := env.registry.Disconnect(mcpRBACService); err != nil {
+		t.Fatal(err)
+	}
+	env.registry.RegisterDriver("sqlite", func() connector.Connector { return sqlite.New() })
+	const unrelatedService = "other-private-service"
+	if err := env.registry.Connect(unrelatedService, connector.ConnectionConfig{Driver: "sqlite", DSN: ":memory:"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = env.registry.Disconnect(unrelatedService) })
+
+	ts := httptest.NewServer(env.server.Router())
+	t.Cleanup(ts.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	client := newMCPAPIKeyClient(t, ctx, ts.URL, key)
+	result, message := callTool(t, ctx, client, "faucet_list_tables", map[string]interface{}{"service": mcpRBACService})
+	if !result.IsError {
+		t.Fatal("expected an unavailable-service tool error")
+	}
+	if strings.Contains(message, unrelatedService) || strings.Contains(strings.ToLower(message), "available:") {
+		t.Fatalf("MCP error leaked another connected service: %q", message)
 	}
 }
 

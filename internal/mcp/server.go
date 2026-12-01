@@ -216,11 +216,22 @@ func (s *MCPServer) serviceHint(ctx context.Context) string {
 	if err != nil || len(services) == 0 {
 		return ""
 	}
-	names := make([]string, len(services))
-	for i, svc := range services {
-		names[i] = svc.Name
+	names := make([]string, 0, len(services))
+	for _, svc := range services {
+		if svc.IsActive {
+			names = append(names, svc.Name)
+		}
+	}
+	if len(names) == 0 {
+		return ""
 	}
 	return " Available services: [" + strings.Join(names, " ") + "]"
+}
+
+// serviceUnavailable avoids exposing registry errors, which include every
+// active connector name regardless of the caller's role.
+func (s *MCPServer) serviceUnavailable(ctx context.Context, serviceName string) string {
+	return fmt.Sprintf("Service %q is unavailable.%s", serviceName, s.serviceHint(ctx))
 }
 
 // writableService loads the service configuration for serviceName and
