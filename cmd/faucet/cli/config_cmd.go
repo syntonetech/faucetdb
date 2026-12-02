@@ -41,63 +41,27 @@ func newConfigInitCmd() *cobra.Command {
 	return cmd
 }
 
-const defaultConfig = `# Faucet Configuration
-# https://github.com/faucetdb/faucet
+const defaultConfig = `# Faucet Configuration (YAML keys read by the current source)
+# Database services, API keys, roles and administrators live in SQLite.
 
 server:
-  host: 0.0.0.0
+  host: 127.0.0.1
   port: 8080
-  read_timeout: 15s
-  write_timeout: 30s
-  cors:
-    allowed_origins:
-      - "*"
 
-# Database service connections
-# Add databases with 'faucet db add' or list them here:
-services: []
-  # - name: mydb
-  #   driver: postgres
-  #   dsn: postgres://user:pass@localhost:5432/mydb?sslmode=disable
-  #   schema: public
-  #   read_only: false
-
-# SQLite config store (holds API keys, roles, admins)
-config_db: faucet.db
-
-# Authentication
-auth:
-  jwt_secret: ""  # Optional: generated and persisted in the config database if empty
-  api_key_header: X-API-Key
-
-# Rate limiting
-rate_limit:
-  enabled: false
-  requests_per_second: 100
-  burst: 200
-
-# Logging
-log:
-  level: info    # debug, info, warn, error
-  format: text   # text or json
-
-# MCP server
 mcp:
-  enabled: false
-  transport: stdio
-  max_body_size: 1048576  # 1 MiB maximum request body for the MCP HTTP endpoint
-  allowed_origins: []     # browser origins are denied unless explicitly listed
+  allowed_hosts: []
+  max_body_size: 1048576
+  allowed_origins: []
 
-# Cross-origin requests are disabled unless explicitly configured.
 cors:
   allowed_origins: []
 
-# Telemetry (anonymous usage stats)
-# Disable with: faucet config set telemetry.enabled false
-# Or set FAUCET_TELEMETRY=0 environment variable
-# See: https://github.com/faucetdb/faucet/blob/main/TELEMETRY.md
-telemetry:
-  enabled: false
+# Optional: omit to use the generated/persisted secret, or supply it via the
+# protected FAUCET_AUTH_JWT_SECRET environment variable. Never commit secrets.
+# auth:
+#   jwt_secret: "replace-with-a-random-secret-before-enabling"
+
+# Environment-only telemetry switch: FAUCET_TELEMETRY=0 disables telemetry.
 `
 
 func runConfigInit(force bool) error {

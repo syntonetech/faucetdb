@@ -111,7 +111,7 @@ func runMCP(transport string, port int) error {
 		// tool call carries a principal for RBAC enforcement.
 		httpServer := &http.Server{
 			Addr:              addr,
-			Handler:           middleware.Authenticate(authSvc)(mcpSrv.HTTPHandler()),
+			Handler:           middleware.Authenticate(authSvc)(mcpSrv.HTTPHandler(nil)),
 			ReadHeaderTimeout: 15 * time.Second,
 			IdleTimeout:       120 * time.Second,
 		}

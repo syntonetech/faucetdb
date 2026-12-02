@@ -1,19 +1,50 @@
-# Copy to D:\Faucet\Config\faucet.yaml and keep ACLs restricted to the
-# Faucet application pool identity and administrators.
+# Faucet 通用配置模板（UTF-8）
+# 仅列出源码实际读取的 YAML 键；数据库服务、API Key、角色和管理员保存在 SQLite。
+# YAML < 环境变量 < CLI 参数（同一配置键存在时，优先级由低到高）；
+# 非 CLI 配置的环境变量名称为 FAUCET_ + 键名大写并将点号替换为下划线。
+
+# 1. HTTP 服务
 server:
+  # 字符串，监听地址。Faucet 默认 0.0.0.0；模板用 loopback 限制本机访问。
+  # IIS HttpPlatformHandler 会通过 Start.bat 的 --host 参数覆盖此项。
   host: 127.0.0.1
-  enable_ui: true
+  # 整数，TCP 端口，默认 8080。IIS 使用 --port %HTTP_PLATFORM_PORT% 覆盖此项；
+  # 动态端口由 HttpPlatformHandler 分配，不要在模板中固定该端口。
+  port: 8080
 
+# 2. MCP Streamable HTTP 安全策略
 mcp:
+  # 字符串序列，Host 精确白名单。默认空序列，保留 mcp-go 的 loopback Host 保护。
+  # 仅配置实际对外使用的主机名；支持可选端口，匹配细节遵循 mcp-go v1.7.0。
+  # 禁止通配符、URL scheme、路径、查询、片段和 userinfo。反向代理不能用
+  # X-Forwarded-Host 替代实际 Host。
+  # IIS + 反向代理部署示例（请按实际域名改写）：
+  # allowed_hosts:
+  #   - mcp.example.com
+  allowed_hosts: []
+  # 整数，单个 MCP HTTP 请求体上限，单位字节；默认 1048576（1 MiB）。
   max_body_size: 1048576
+  # 字符串序列，允许发送 Origin 的浏览器来源，必须是精确的 scheme://host。
+  # 默认空序列：不带 Origin 的原生 MCP 客户端可用；带 Origin 的请求会被拒绝。
+  # 不要使用通配符。需服务浏览器客户端时，仅添加经确认的具体来源。
   allowed_origins: []
 
+# 3. REST API 浏览器跨域
 cors:
+  # 字符串序列，REST 路由的精确浏览器 Origin 白名单，默认空序列（不开放跨域）。
+  # /mcp 使用 mcp.allowed_origins，不继承本项。
   allowed_origins: []
 
-telemetry:
-  enabled: false
+# 4. 管理员 JWT Secret（可选）
+# 支持 YAML 键 auth.jwt_secret；推荐省略，由 Faucet 从 SQLite 持久化值读取，
+# 首次启动时自动生成并保存。也可由受保护的 FAUCET_AUTH_JWT_SECRET 环境变量提供；
+# 兼容旧别名 FAUCET_JWT_SECRET。不要提交密钥，不要在此模板中放占位密钥。
+# 如确需由 YAML 提供，请自行通过安全配置流程生成并保护文件 ACL：
+# auth:
+#   jwt_secret: "替换为安全随机密钥后再启用"
 
-# Faucet generates and persists the admin JWT secret in Data\faucet.db when
-# no existing environment, YAML, or stored secret is present. Pinning an
-# environment value is optional; keep an existing value stable across upgrades.
+# 其他职责说明：
+# - 数据源、API Key、角色、管理员账号及遥测持久化开关由 SQLite 配置库管理，
+#   不属于本 YAML 模板；遥测可用 FAUCET_TELEMETRY=0 禁用。
+# - 配置文件位置由 --config 指定；SQLite 数据目录由 --data-dir 指定。
+# - 本模板不包含生产域名、凭证、密钥或数据库连接串。

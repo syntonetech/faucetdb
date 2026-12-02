@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -123,6 +124,92 @@ func TestMCPPreflightUsesMCPOriginAllowlist(t *testing.T) {
 	if got := response.Header().Get("Access-Control-Allow-Origin"); got != "https://mcp.example.com" {
 		t.Fatalf("MCP preflight CORS origin = %q, want configured exact origin", got)
 	}
+}
+
+func TestMCPHostAllowlistSupportsReverseProxyAndKeepsDefaultProtection(t *testing.T) {
+	env := newTestEnv(t)
+	key := createRoleWithKey(t, env, "mcp-proxy-host", "faucet_mcp_proxy_host_key_000001", []model.RoleAccess{{ServiceName: "*", Component: "*", VerbMask: model.VerbGet}})
+
+	env.server.cfg.MCPAllowedHosts = []string{"faucet.di.syntone.cc"}
+	env.server.setupRouter()
+	allowed := serveMCPInitializeWithHost(env, key, "FAUCET.DI.SYNTONE.CC:43127", "faucet.di.syntone.cc", nil)
+	if allowed.Code != http.StatusOK {
+		t.Fatalf("configured proxy Host initialize status=%d body=%s", allowed.Code, allowed.Body.String())
+	}
+
+	wrongHost := serveMCPInitializeWithHost(env, key, "attacker.invalid", "faucet.di.syntone.cc", nil)
+	if wrongHost.Code != http.StatusForbidden || !strings.Contains(wrongHost.Body.String(), "invalid Host header") {
+		t.Fatalf("unlisted Host was not rejected by SDK: status=%d body=%s", wrongHost.Code, wrongHost.Body.String())
+	}
+
+	env.server.cfg.MCPAllowedHosts = nil
+	env.server.setupRouter()
+	defaultProtection := serveMCPInitializeWithHost(env, key, "faucet.di.syntone.cc", "faucet.di.syntone.cc", nil)
+	if defaultProtection.Code != http.StatusForbidden || !strings.Contains(defaultProtection.Body.String(), "invalid Host header") {
+		t.Fatalf("empty Host allowlist did not retain SDK loopback protection: status=%d body=%s", defaultProtection.Code, defaultProtection.Body.String())
+	}
+}
+
+func TestMCPHostAndOriginPoliciesRemainIndependent(t *testing.T) {
+	env := newTestEnv(t)
+	key := createRoleWithKey(t, env, "mcp-host-origin", "faucet_mcp_host_origin_key_00001", []model.RoleAccess{{ServiceName: "*", Component: "*", VerbMask: model.VerbGet}})
+	env.server.cfg.MCPAllowedHosts = []string{"faucet.di.syntone.cc:443"}
+	env.server.cfg.MCPAllowedOrigins = []string{"https://client.example"}
+	env.server.setupRouter()
+
+	allowed := serveMCPInitializeWithHost(env, key, "faucet.di.syntone.cc", "faucet.di.syntone.cc", nil)
+	if allowed.Code != http.StatusOK {
+		t.Fatalf("Host without port did not match SDK's :443 rule: status=%d body=%s", allowed.Code, allowed.Body.String())
+	}
+
+	allowedOrigin := serveMCPInitializeWithHost(env, key, "faucet.di.syntone.cc", "faucet.di.syntone.cc", []string{"https://client.example"})
+	if allowedOrigin.Code != http.StatusOK {
+		t.Fatalf("exact Origin was rejected: status=%d body=%s", allowedOrigin.Code, allowedOrigin.Body.String())
+	}
+
+	for _, tc := range []struct {
+		name    string
+		origins []string
+	}{
+		{name: "unlisted", origins: []string{"https://attacker.example"}},
+		{name: "malformed", origins: []string{"null"}},
+		{name: "multiple", origins: []string{"https://client.example", "https://other.example"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := serveMCPInitializeWithHost(env, key, "faucet.di.syntone.cc", "", tc.origins)
+			if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "origin not allowed") {
+				t.Fatalf("Origin policy did not reject request: status=%d body=%s", response.Code, response.Body.String())
+			}
+		})
+	}
+
+	wrongHost := serveMCPInitializeWithHost(env, key, "attacker.invalid", "faucet.di.syntone.cc", []string{"https://client.example"})
+	if wrongHost.Code != http.StatusForbidden || !strings.Contains(wrongHost.Body.String(), "invalid Host header") {
+		t.Fatalf("allowed Origin bypassed Host policy: status=%d body=%s", wrongHost.Code, wrongHost.Body.String())
+	}
+
+	wrongPort := serveMCPInitializeWithHost(env, key, "faucet.di.syntone.cc:43127", "", nil)
+	if wrongPort.Code != http.StatusForbidden || !strings.Contains(wrongPort.Body.String(), "invalid Host header") {
+		t.Fatalf("port-specific Host allowlist accepted another port: status=%d body=%s", wrongPort.Code, wrongPort.Body.String())
+	}
+}
+
+func serveMCPInitializeWithHost(env *testEnv, key, host, forwardedHost string, origins []string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "http://example.invalid/mcp", bytes.NewReader(mcpInitializeBody()))
+	req.Host = host
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("X-API-Key", key)
+	if forwardedHost != "" {
+		req.Header.Set("X-Forwarded-Host", forwardedHost)
+	}
+	for _, origin := range origins {
+		req.Header.Add("Origin", origin)
+	}
+	req = req.WithContext(context.WithValue(req.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.ParseIP("127.0.0.1"), Port: 43127}))
+	response := httptest.NewRecorder()
+	env.server.ServeHTTP(response, req)
+	return response
 }
 
 func TestCORSIsDisabledByDefault(t *testing.T) {

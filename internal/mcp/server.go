@@ -112,10 +112,12 @@ func stdioAdminContext(ctx context.Context) context.Context {
 // The handler performs no authentication itself: it must be mounted behind
 // middleware.Authenticate so that a principal is present on the request
 // context. Requests without a principal are refused by every tool.
-func (s *MCPServer) HTTPHandler() http.Handler {
-	return server.NewStreamableHTTPServer(s.server,
-		server.WithHeartbeatInterval(30*time.Second),
-	)
+func (s *MCPServer) HTTPHandler(allowedHosts []string) http.Handler {
+	options := []server.StreamableHTTPOption{server.WithHeartbeatInterval(30 * time.Second)}
+	if len(allowedHosts) > 0 {
+		options = append(options, server.WithAllowedHosts(allowedHosts...))
+	}
+	return server.NewStreamableHTTPServer(s.server, options...)
 }
 
 // ---------------------------------------------------------------------------

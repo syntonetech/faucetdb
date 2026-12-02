@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -191,6 +192,14 @@ func runServeDaemon(host string, port int, noUI, dev bool) error {
 
 // runServe starts the server in the foreground (blocking mode).
 func runServe(host string, port int, noUI, dev bool) error {
+	if configReadErr != nil {
+		return fmt.Errorf("read configuration file: %w", configReadErr)
+	}
+	mcpAllowedHosts, err := configuredMCPAllowedHosts()
+	if err != nil {
+		return err
+	}
+
 	fmt.Print(banner)
 	fmt.Println()
 
@@ -358,6 +367,7 @@ func runServe(host string, port int, noUI, dev bool) error {
 		Port:              port,
 		ShutdownTimeout:   30 * 1e9, // 30s
 		CORSOrigins:       viper.GetStringSlice("cors.allowed_origins"),
+		MCPAllowedHosts:   mcpAllowedHosts,
 		MCPAllowedOrigins: viper.GetStringSlice("mcp.allowed_origins"),
 		EnableUI:          !noUI,
 		MaxBodySize:       viper.GetInt64("mcp.max_body_size"),
@@ -384,6 +394,42 @@ func runServe(host string, port int, noUI, dev bool) error {
 	fmt.Println()
 
 	return srv.ListenAndServe()
+}
+
+func configuredMCPAllowedHosts() ([]string, error) {
+	const key = "mcp.allowed_hosts"
+	raw := viper.Get(key)
+	if value, ok := os.LookupEnv("FAUCET_MCP_ALLOWED_HOSTS"); ok && value != "" {
+		// Viper's GetStringSlice converts an environment string with strings.Fields;
+		// keep that documented whitespace-separated behavior explicit here.
+		raw = strings.Fields(value)
+	}
+	return parseMCPAllowedHosts(raw)
+}
+
+func parseMCPAllowedHosts(raw interface{}) ([]string, error) {
+	var hosts []string
+	switch value := raw.(type) {
+	case nil:
+		hosts = nil
+	case []string:
+		hosts = value
+	case []interface{}:
+		hosts = make([]string, len(value))
+		for i, entry := range value {
+			host, ok := entry.(string)
+			if !ok {
+				return nil, fmt.Errorf("invalid mcp.allowed_hosts configuration: item %d must be a string, got %T", i, entry)
+			}
+			hosts[i] = host
+		}
+	default:
+		return nil, fmt.Errorf("invalid mcp.allowed_hosts configuration: expected a YAML string sequence or FAUCET_MCP_ALLOWED_HOSTS whitespace-separated string, got %T", raw)
+	}
+	if err := server.ValidateMCPAllowedHosts(hosts); err != nil {
+		return nil, fmt.Errorf("invalid mcp.allowed_hosts configuration: %w", err)
+	}
+	return hosts, nil
 }
 
 // cmd_ctx returns a background context for CLI initialization.

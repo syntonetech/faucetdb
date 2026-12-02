@@ -32,6 +32,7 @@ type Config struct {
 	Port              int
 	ShutdownTimeout   time.Duration
 	CORSOrigins       []string
+	MCPAllowedHosts   []string
 	MCPAllowedOrigins []string
 	EnableUI          bool
 	MaxBodySize       int64 // bytes
@@ -45,6 +46,7 @@ func DefaultConfig() Config {
 		Port:              8080,
 		ShutdownTimeout:   30 * time.Second,
 		CORSOrigins:       nil,
+		MCPAllowedHosts:   nil,
 		MCPAllowedOrigins: nil,
 		EnableUI:          true,
 		MaxBodySize:       1 * 1024 * 1024, // 1 MiB
@@ -119,7 +121,7 @@ func (s *Server) setupRouter() {
 	// The public MCP endpoint accepts API keys only. Management UI routes use
 	// /mcp-config so browser navigation can never fall through to the MCP path.
 	mcpSrv := fmcp.NewMCPServer(s.registry, s.store, s.logger)
-	mcpHandler := http.MaxBytesHandler(mcpSrv.HTTPHandler(), s.cfg.MaxBodySize)
+	mcpHandler := http.MaxBytesHandler(mcpSrv.HTTPHandler(s.cfg.MCPAllowedHosts), s.cfg.MaxBodySize)
 	mcpHandler = middleware.RequireAllowedOrigin(s.cfg.MCPAllowedOrigins)(mcpHandler)
 	mcpHandler = middleware.AuthenticateMCPAPIKey(s.authSvc, s.logger)(mcpHandler)
 	r.Handle("/mcp", mcpHandler)

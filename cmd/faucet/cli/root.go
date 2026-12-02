@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -10,8 +11,9 @@ import (
 )
 
 var (
-	cfgFile    string
-	appVersion string // set in Execute, used by serve for telemetry
+	cfgFile       string
+	appVersion    string // set in Execute, used by serve for telemetry
+	configReadErr error
 )
 
 // Execute creates the root command tree and runs it.
@@ -61,6 +63,7 @@ Docs: https://wiki.faucetdb.ai`,
 }
 
 func initConfig() {
+	configReadErr = nil
 	if cfgFile != "" {
 		viper.SetConfigFile(cfgFile)
 	} else {
@@ -80,5 +83,10 @@ func initConfig() {
 	// Accept both the canonical name and the historical short alias for the
 	// JWT signing secret. The first non-empty variable wins.
 	_ = viper.BindEnv("auth.jwt_secret", "FAUCET_AUTH_JWT_SECRET", "FAUCET_JWT_SECRET")
-	viper.ReadInConfig() // Ignore error - config file is optional
+	if err := viper.ReadInConfig(); err != nil {
+		var notFound viper.ConfigFileNotFoundError
+		if cfgFile != "" || !errors.As(err, &notFound) {
+			configReadErr = err
+		}
+	}
 }
