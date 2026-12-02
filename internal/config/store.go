@@ -251,6 +251,56 @@ func (s *Store) UpdateService(ctx context.Context, svc *model.ServiceConfig) err
 	return nil
 }
 
+// UpdateServiceAndRename atomically saves a service edit together with the
+// name-keyed authorization and schema-contract updates.
+func (s *Store) UpdateServiceAndRename(ctx context.Context, svc *model.ServiceConfig, oldName string) error {
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin service rename: %w", err)
+	}
+	defer tx.Rollback()
+	svc.UpdatedAt = time.Now().UTC()
+	row := serviceRowFromModel(svc)
+	const q = `UPDATE services SET
+		name = :name, label = :label, driver = :driver, dsn = :dsn, private_key_path = :private_key_path,
+		schema_name = :schema_name, read_only = :read_only, raw_sql_allowed = :raw_sql_allowed,
+		is_active = :is_active, schema_lock = :schema_lock, max_open_conns = :max_open_conns,
+		max_idle_conns = :max_idle_conns, conn_max_lifetime_ms = :conn_max_lifetime_ms,
+		conn_max_idle_time_ms = :conn_max_idle_time_ms, updated_at = :updated_at
+		WHERE id = :id AND name = :old_name`
+	rowWithOldName := struct {
+		serviceRow
+		OldName string `db:"old_name"`
+	}{serviceRow: row, OldName: oldName}
+	result, err := tx.NamedExecContext(ctx, q, rowWithOldName)
+	if err != nil {
+		return fmt.Errorf("update renamed service: %w", err)
+	}
+	if n, err := result.RowsAffected(); err != nil {
+		return fmt.Errorf("check renamed service: %w", err)
+	} else if n != 1 {
+		return ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE role_access SET service_name = ? WHERE service_name = ?", svc.Name, oldName); err != nil {
+		return fmt.Errorf("rename service role rules: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE schema_contracts SET service_name = ? WHERE service_name = ?", svc.Name, oldName); err != nil {
+		return fmt.Errorf("rename service schema contracts: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit service rename: %w", err)
+	}
+	return nil
+}
+
+// ServiceNameExists reports whether another service already uses name,
+// comparing case-insensitively to match the admin UI's collision rules.
+func (s *Store) ServiceNameExists(ctx context.Context, name string, exceptID int64) (bool, error) {
+	var exists int
+	err := s.db.GetContext(ctx, &exists, "SELECT EXISTS(SELECT 1 FROM services WHERE name = ? COLLATE NOCASE AND id <> ?)", name, exceptID)
+	return exists != 0, err
+}
+
 // DeleteService removes a service configuration by ID.
 func (s *Store) DeleteService(ctx context.Context, id int64) error {
 	result, err := s.db.ExecContext(ctx, "DELETE FROM services WHERE id = ?", id)

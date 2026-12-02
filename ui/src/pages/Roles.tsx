@@ -22,6 +22,8 @@ import {
 import { apiFetch, errorMessage } from '../hooks/useApi';
 import { useI18n } from '../i18n/provider';
 import type { TranslationFunction } from '../i18n';
+import { buildTemplateAccess } from '../lib/role-templates';
+import type { PermissionTemplate } from '../lib/role-templates';
 
 /* ------------------------------------------------------------------ Model */
 
@@ -75,6 +77,7 @@ interface KeyRecord {
 }
 
 type Level = 'read' | 'write' | 'full' | 'custom';
+type TemplateKind = PermissionTemplate;
 
 function levelForMask(mask: number): Level {
   if (mask === GET) return 'read';
@@ -243,20 +246,34 @@ function ruleToAccess(r: RuleForm): RoleAccess {
   };
 }
 
-const TEMPLATES: { nameKey: string; descriptionKey: string; mask: number; labelKey: string; hintKey: string }[] = [
+const TEMPLATES: { id: TemplateKind; nameKey: string; descriptionKey: string; labelKey: string; hintKey: string }[] = [
   {
+    id: 'read',
     labelKey: 'roles.templateReadTitle',
     hintKey: 'roles.templateReadHelp',
     nameKey: 'roles.templateReadName',
     descriptionKey: 'roles.templateReadDescription',
-    mask: GET,
   },
   {
+    id: 'ai_sql',
+    labelKey: 'roles.templateAISQLTitle',
+    hintKey: 'roles.templateAISQLHelp',
+    nameKey: 'roles.templateAISQLName',
+    descriptionKey: 'roles.templateAISQLDescription',
+  },
+  {
+    id: 'maintenance',
+    labelKey: 'roles.templateMaintenanceTitle',
+    hintKey: 'roles.templateMaintenanceHelp',
+    nameKey: 'roles.templateMaintenanceName',
+    descriptionKey: 'roles.templateMaintenanceDescription',
+  },
+  {
+    id: 'full',
     labelKey: 'roles.templateFullTitle',
     hintKey: 'roles.templateFullHelp',
     nameKey: 'roles.templateFullName',
     descriptionKey: 'roles.templateFullDescription',
-    mask: ALL,
   },
 ];
 
@@ -268,9 +285,8 @@ export function Roles() {
   const [keys, setKeys] = useState<KeyRecord[]>([]);
   const [services, setServices] = useState<ServiceRecord[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [editor, setEditor] = useState<{ open: boolean; role?: Role | null }>({ open: false });
+  const [editor, setEditor] = useState<{ open: boolean; role?: Role | null; template?: TemplateKind }>({ open: false });
   const [flash, setFlash] = useState<number | null>(null);
-  const [creatingTemplate, setCreatingTemplate] = useState<string | null>(null);
 
   useEffect(() => {
     load();
@@ -302,26 +318,8 @@ export function Roles() {
     return m;
   }, [keys]);
 
-  async function createTemplate(template: (typeof TEMPLATES)[number]) {
-    const roleName = t(template.nameKey);
-    setCreatingTemplate(template.nameKey);
-    try {
-      const role = await apiFetch<Role>('/api/v1/system/role', {
-        method: 'POST',
-        body: {
-          name: uniqueName(roleName, roles || []),
-          description: t(template.descriptionKey),
-          access: [{ service_name: '*', component: '*', verb_mask: template.mask, requestor_mask: 1 }],
-        },
-      });
-      toast(t('roles.created', { name: role.name }));
-      setFlash(role.id);
-      load();
-    } catch (err) {
-      toast(errorMessage(err, t('roles.createFailed')), 'bad');
-    } finally {
-      setCreatingTemplate(null);
-    }
+  function configureTemplate(template: TemplateKind) {
+    setEditor({ open: true, template });
   }
 
   async function deactivate(role: Role) {
@@ -431,8 +429,8 @@ export function Roles() {
                   <p class="text-base font-medium text-fg">{t(template.labelKey)}</p>
                   <p class="text-sm text-fg-muted">{t(template.hintKey)}</p>
                 </div>
-                <Button size="sm" variant="secondary" aria-label={t('roles.createTemplate', { name: t(template.labelKey) })} loading={creatingTemplate === template.nameKey} disabled={!!creatingTemplate} onClick={() => createTemplate(template)}>
-                  {t('roles.createRole')}
+                <Button size="sm" variant="secondary" aria-label={t('roles.configureTemplate', { name: t(template.labelKey) })} onClick={() => configureTemplate(template.id)}>
+                  {t('roles.configureTemplateAction')}
                 </Button>
               </div>
             ))}
@@ -503,6 +501,7 @@ export function Roles() {
       <RoleEditor
         open={editor.open}
         role={editor.role || null}
+        initialTemplate={editor.template}
         roles={roles || []}
         services={services}
         onClose={() => setEditor({ open: false })}
@@ -523,11 +522,12 @@ function uniqueName(base: string, roles: Role[]): string {
 
 /* ---------------------------------------------------------------- Editor */
 
-function RoleEditor({ open, role, roles, services, onClose, onSaved }: {
+function RoleEditor({ open, role, roles, services, initialTemplate, onClose, onSaved }: {
   open: boolean;
   role: Role | null;
   roles: Role[];
   services: ServiceRecord[];
+  initialTemplate?: TemplateKind;
   onClose: () => void;
   onSaved: (role: Role, created: boolean) => void;
 }) {
@@ -538,6 +538,11 @@ function RoleEditor({ open, role, roles, services, onClose, onSaved }: {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [tables, setTables] = useState<Record<string, string[] | 'loading' | 'error'>>({});
+  const [templateKind, setTemplateKind] = useState<TemplateKind>('read');
+  const [templateAllServices, setTemplateAllServices] = useState(false);
+  const [templateServices, setTemplateServices] = useState<string[]>([]);
+  const [templateSearch, setTemplateSearch] = useState('');
+  const [templateError, setTemplateError] = useState<string | null>(null);
   const nameId = useId('role-name');
   const descId = useId('role-desc');
   const tableReq = useRef(new Set<string>());
@@ -546,6 +551,11 @@ function RoleEditor({ open, role, roles, services, onClose, onSaved }: {
     if (!open) return;
     setErrors({});
     setSaveError(null);
+    setTemplateKind(initialTemplate || 'read');
+    setTemplateAllServices(false);
+    setTemplateServices(services.length === 1 ? [services[0].name] : []);
+    setTemplateSearch('');
+    setTemplateError(null);
     if (role) {
       setForm({
         name: role.name,
@@ -556,7 +566,7 @@ function RoleEditor({ open, role, roles, services, onClose, onSaved }: {
     } else {
       setForm({ name: '', description: '', is_active: true, rules: [newRule(serviceNames.length === 1 ? serviceNames[0] : '*')] });
     }
-  }, [open, role]);
+  }, [open, role, initialTemplate]);
 
   // Fetch table names for each concrete database used in a rule, once.
   useEffect(() => {
@@ -577,6 +587,27 @@ function RoleEditor({ open, role, roles, services, onClose, onSaved }: {
 
   function patchRule(key: number, patch: Partial<RuleForm>) {
     setForm((f) => ({ ...f, rules: f.rules.map((r) => (r.key === key ? { ...r, ...patch } : r)) }));
+  }
+
+  async function applyTemplate() {
+    const scope = templateAllServices ? ['*'] : templateServices;
+    if (scope.length === 0) {
+      setTemplateError(t('roles.templateChooseDatabase'));
+      return;
+    }
+    if (form.rules.length > 0) {
+      const accepted = await confirm({ title: t('roles.templateReplaceTitle'), body: t('roles.templateReplaceHelp'), confirmLabel: t('roles.applyTemplateAction'), danger: true });
+      if (!accepted) return;
+    }
+    const definition = TEMPLATES.find((item) => item.id === templateKind)!;
+    setForm((current) => ({
+      ...current,
+      name: current.name || uniqueName(t(definition.nameKey), roles),
+      description: current.description || t(definition.descriptionKey),
+      rules: buildTemplateAccess(templateKind, scope).map((access) => ruleFromAccess(access, serviceNames)),
+    }));
+    setErrors({});
+    setTemplateError(null);
   }
 
   function validate(): boolean {
@@ -666,6 +697,37 @@ function RoleEditor({ open, role, roles, services, onClose, onSaved }: {
           label={t('roles.active')}
           description={t('roles.activeHelp')}
         />
+
+        <section class="flex flex-col gap-3 rounded-[8px] border border-line bg-panel-2/40 p-4" aria-labelledby={`${nameId}-template`}>
+          <div>
+            <h3 id={`${nameId}-template`} class="text-base font-semibold text-fg">{t('roles.templatesTitle')}</h3>
+            <p class="text-sm text-fg-muted mt-0.5">{t('roles.templatesHelp')}</p>
+          </div>
+          <Field label={t('roles.templateChoice')}>
+            <Select value={templateKind} onValue={(v) => setTemplateKind(v as TemplateKind)} options={TEMPLATES.map((item) => ({ value: item.id, label: t(item.labelKey) }))} />
+          </Field>
+          <label class="flex items-start gap-2 text-sm text-fg">
+            <input type="checkbox" class="mt-1 accent-brand" checked={templateAllServices} onChange={(e) => setTemplateAllServices((e.target as HTMLInputElement).checked)} />
+            <span>{t('roles.templateAllDatabases')}<span class="block text-xs text-fg-muted">{t('roles.templateAllDatabasesHelp')}</span></span>
+          </label>
+          {!templateAllServices && <div class="flex flex-col gap-2">
+            <Input value={templateSearch} onValue={setTemplateSearch} placeholder={t('roles.templateSearchDatabases')} aria-label={t('roles.templateSearchDatabases')} />
+            <div class="max-h-36 overflow-auto flex flex-col gap-1 rounded-[6px] border border-line p-2">
+              {services.filter((service) => service.name.toLowerCase().includes(templateSearch.toLowerCase())).map((service) => (
+                <label key={service.id} class="flex items-center gap-2 py-1 text-sm text-fg">
+                  <input type="checkbox" class="accent-brand" checked={templateServices.includes(service.name)} onChange={(e) => setTemplateServices((current) => (e.currentTarget.checked ? [...current, service.name] : current.filter((name) => name !== service.name)))} />
+                  <span class="font-mono">{service.name}</span>
+                  {!service.is_active && <span class="text-xs text-fg-muted">{t('services.status.paused')}</span>}
+                </label>
+              ))}
+              {services.length === 0 && <p class="text-xs text-fg-muted">{t('roles.templateNoDatabases')}</p>}
+            </div>
+          </div>}
+          {templateKind === 'ai_sql' && <Notice tone="warn">{t('roles.templateAISQLRisk')}</Notice>}
+          {templateKind === 'full' && <Notice tone="warn">{t('roles.templateFullRisk')}</Notice>}
+          {templateError && <p class="text-sm text-bad" role="alert">{templateError}</p>}
+          <div><Button size="sm" variant="secondary" onClick={applyTemplate}>{t('roles.applyTemplateAction')}</Button></div>
+        </section>
 
         <section class="flex flex-col gap-3 pt-4 border-t border-line" aria-labelledby={`${nameId}-rules`}>
           <div class="flex items-start justify-between gap-4">

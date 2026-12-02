@@ -79,6 +79,19 @@ type ConnectionConfig struct {
 	PrivateKeyPath  string // Path to PEM-encoded private key file (Snowflake JWT auth)
 }
 
+// DatabaseInfo is a database visible to the current login during discovery.
+// IsSystem is advisory only; callers must still connect to the selected DB.
+type DatabaseInfo struct {
+	Name     string `json:"name"`
+	IsSystem bool   `json:"is_system"`
+}
+
+// DatabaseDiscoverer is implemented only by connectors that can enumerate
+// databases on a server using their normal driver connection.
+type DatabaseDiscoverer interface {
+	DiscoverDatabases(context.Context) ([]DatabaseInfo, error)
+}
+
 // Connector is the interface that all database connectors must implement.
 type Connector interface {
 	// Connection management

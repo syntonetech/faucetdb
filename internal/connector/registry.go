@@ -183,3 +183,43 @@ func (r *Registry) Probe(ctx context.Context, cfg ConnectionConfig) (*ProbeResul
 		return nil, fmt.Errorf("timed out waiting for the database to respond")
 	}
 }
+
+// DiscoverDatabases connects temporarily with a one-connection pool, asks a
+// supported connector for databases visible to that login, and always closes
+// the connection. It never registers or persists the temporary connection.
+func (r *Registry) DiscoverDatabases(ctx context.Context, cfg ConnectionConfig) ([]DatabaseInfo, error) {
+	r.mu.RLock()
+	factory, ok := r.factories[cfg.Driver]
+	r.mu.RUnlock()
+	if !ok {
+		return nil, fmt.Errorf("unsupported driver %q", cfg.Driver)
+	}
+	conn := factory()
+	discoverer, ok := conn.(DatabaseDiscoverer)
+	if !ok {
+		return nil, fmt.Errorf("database discovery is not supported for driver %q", cfg.Driver)
+	}
+	cfg.MaxOpenConns, cfg.MaxIdleConns = 1, 1
+	if err := conn.Connect(cfg); err != nil {
+		return nil, err
+	}
+	defer conn.Disconnect()
+	return discoverer.DiscoverDatabases(ctx)
+}
+
+// Rename moves an active connection under a new service name without
+// reconnecting it. The live database handle remains the same.
+func (r *Registry) Rename(oldName, newName string) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	conn, ok := r.active[oldName]
+	if !ok {
+		return false, nil
+	}
+	if _, exists := r.active[newName]; exists {
+		return false, fmt.Errorf("service %q is already active", newName)
+	}
+	delete(r.active, oldName)
+	r.active[newName] = conn
+	return true, nil
+}

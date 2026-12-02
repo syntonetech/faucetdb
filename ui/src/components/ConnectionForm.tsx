@@ -11,7 +11,7 @@ import {
 } from '../lib/drivers';
 import { DbLogo } from './DbLogo';
 import { Icon } from './Icon';
-import { Field, Input, PasswordInput, Segmented, Select, Switch, Textarea, useId } from './ui';
+import { Button, Field, Input, Notice, PasswordInput, Segmented, Select, Switch, Textarea, useId } from './ui';
 import { useI18n } from '../i18n/provider';
 
 export interface DbForm {
@@ -81,6 +81,11 @@ export interface ServiceRecord {
   created_at?: string;
 }
 
+export interface DiscoveredDatabase {
+  name: string;
+  is_system: boolean;
+}
+
 /** Pre-fill the form from a saved service (never includes the password). */
 export function dbFormFromService(svc: ServiceRecord): DbForm {
   const c = svc.connection || {};
@@ -112,10 +117,8 @@ export type FormErrors = Partial<Record<'name' | 'host' | 'port' | 'database' | 
 export function validateDbForm(f: DbForm, editing: boolean): FormErrors {
   const e: FormErrors = {};
   const engine = engineById(f.engine);
-  if (!editing) {
-    if (!f.name) e.name = 'Give this database an API name.';
-    else if (!API_NAME_PATTERN.test(f.name)) e.name = 'Use letters, numbers, dashes and underscores only.';
-  }
+  if (!f.name) e.name = 'Give this database an API name.';
+  else if (f.name.length > 48 || !API_NAME_PATTERN.test(f.name) || f.name.toLowerCase() === 'system') e.name = 'Use a non-reserved API name with up to 48 letters, numbers, dashes or underscores.';
   if (f.mode === 'dsn') {
     if (!f.dsn.trim() && !editing) e.dsn = 'Paste a connection string.';
     return e;
@@ -255,12 +258,16 @@ export function EnginePicker({ value, onChange }: { value: EngineId; onChange: (
   );
 }
 
-export function ConnectionForm({ form, onChange, errors, editing = false, showAdvanced = true }: {
+export function ConnectionForm({ form, onChange, errors, editing = false, showAdvanced = true, onDiscoverDatabases, discoveredDatabases = [], discoveringDatabases = false, discoveryError }: {
   form: DbForm;
   onChange: (f: DbForm) => void;
   errors: FormErrors;
   editing?: boolean;
   showAdvanced?: boolean;
+  onDiscoverDatabases?: () => void;
+  discoveredDatabases?: DiscoveredDatabase[];
+  discoveringDatabases?: boolean;
+  discoveryError?: string | null;
 }) {
   const { t } = useI18n();
   const engine = engineById(form.engine);
@@ -388,7 +395,19 @@ export function ConnectionForm({ form, onChange, errors, editing = false, showAd
               </Field>
             </div>
             <Field label={t(engine.databaseLabelKey)} htmlFor={ids.db} error={errors.database} optional={form.engine !== 'oracle'}>
-              <Input id={ids.db} value={form.database} onValue={(database) => set({ database })} placeholder={engine.databasePlaceholder} invalid={!!errors.database} autocomplete="off" spellcheck={false} />
+              <div class="flex flex-col gap-2">
+                <div class="flex gap-2">
+                  <Input id={ids.db} class="flex-1 min-w-0" list={discoveredDatabases.length ? `${ids.db}-discovered` : undefined} value={form.database} onValue={(database) => set({ database })} placeholder={engine.databasePlaceholder} invalid={!!errors.database} autocomplete="off" spellcheck={false} />
+                  {(form.engine === 'mssql' || form.engine === 'postgres') && form.mode === 'fields' && onDiscoverDatabases && (
+                    <Button type="button" variant="secondary" loading={discoveringDatabases} disabled={discoveringDatabases} onClick={onDiscoverDatabases} class="shrink-0">
+                      {t('database.discoverDatabases')}
+                    </Button>
+                  )}
+                </div>
+                {discoveredDatabases.length > 0 && <datalist id={`${ids.db}-discovered`}>{discoveredDatabases.map((db) => <option key={db.name} value={db.name} label={db.is_system ? t('database.systemDatabase') : t('database.businessDatabase')} />)}</datalist>}
+                {discoveryError && <Notice tone="bad">{discoveryError}</Notice>}
+                {discoveredDatabases.length > 0 && <p class="text-xs text-fg-muted">{t('database.discoveredDatabaseHint')}</p>}
+              </div>
             </Field>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <Field label={t('database.username')} htmlFor={ids.user}>
@@ -478,7 +497,7 @@ export function ConnectionForm({ form, onChange, errors, editing = false, showAd
           error={errors.name}
           hint={
             editing ? (
-              <span>{t('database.apiNameLocked')} <span class="font-mono">/api/v1/{form.name}</span>.</span>
+              <span>{t('database.apiNameRenameHelp')} <span class="font-mono">/api/v1/{form.name}/</span>.</span>
             ) : (
               <span>{t('database.apiNameUrlHelp')} <span class="font-mono text-fg">/api/v1/{form.name || 'name'}/_table/…</span></span>
             )
@@ -488,7 +507,6 @@ export function ConnectionForm({ form, onChange, errors, editing = false, showAd
             id={ids.name}
             mono
             value={form.name}
-            disabled={editing}
             onValue={(name) => onChange({ ...form, name, nameEdited: name !== '' })}
             placeholder="shop"
             invalid={!!errors.name}

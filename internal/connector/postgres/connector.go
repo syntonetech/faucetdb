@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/jmoiron/sqlx"
 	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/jmoiron/sqlx"
 
 	"github.com/faucetdb/faucet/internal/connector"
 )
@@ -74,6 +74,32 @@ func (c *PostgresConnector) Ping(ctx context.Context) error {
 // DB returns the underlying sqlx.DB connection pool.
 func (c *PostgresConnector) DB() *sqlx.DB {
 	return c.db
+}
+
+// DiscoverDatabases lists connectable, non-template databases that the
+// current PostgreSQL login has CONNECT privilege on.
+func (c *PostgresConnector) DiscoverDatabases(ctx context.Context) ([]connector.DatabaseInfo, error) {
+	rows, err := c.db.QueryxContext(ctx, `SELECT datname, datistemplate
+		FROM pg_database
+		WHERE datallowconn AND has_database_privilege(datname, 'CONNECT')
+		ORDER BY datname
+		LIMIT 500`)
+	if err != nil {
+		return nil, fmt.Errorf("query PostgreSQL database catalog: %w", err)
+	}
+	defer rows.Close()
+	items := make([]connector.DatabaseInfo, 0)
+	for rows.Next() {
+		var item connector.DatabaseInfo
+		if err := rows.Scan(&item.Name, &item.IsSystem); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 // DriverName returns the driver identifier for PostgreSQL.

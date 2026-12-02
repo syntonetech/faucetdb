@@ -8,6 +8,7 @@ import (
 
 	"github.com/faucetdb/faucet/internal/config"
 	"github.com/faucetdb/faucet/internal/model"
+	"github.com/faucetdb/faucet/internal/rbac"
 )
 
 // ---------------------------------------------------------------------------
@@ -167,6 +168,10 @@ func TestServiceCRUD(t *testing.T) {
 	if created["is_active"] != true {
 		t.Errorf("created is_active = %v, want true", created["is_active"])
 	}
+	caseCollision := env.do(t, "POST", "/api/v1/system/service", toJSON(t, map[string]interface{}{
+		"name": "MYDB", "driver": "postgres", "dsn": "postgres://localhost:5432/mydb",
+	}))
+	assertStatus(t, caseCollision, http.StatusConflict)
 
 	// --- List ---
 	rr = env.do(t, "GET", "/api/v1/system/service", nil)
@@ -268,6 +273,115 @@ func TestGetService_NotFound(t *testing.T) {
 
 	rr := env.do(t, "GET", "/api/v1/system/service/nonexistent", nil)
 	assertStatus(t, rr, http.StatusNotFound)
+}
+
+func TestServiceRenameRequiresPatternReviewAndPreservesExactAuthorization(t *testing.T) {
+	env := newTestEnv(t)
+	create := env.do(t, "POST", "/api/v1/system/service", toJSON(t, model.ServiceConfig{Name: "master", Driver: "sqlite", DSN: ":memory:", IsActive: true}))
+	assertStatus(t, create, http.StatusCreated)
+	role := &model.Role{Name: "rename-reader", IsActive: true}
+	if err := env.store.CreateRole(t.Context(), role); err != nil {
+		t.Fatalf("CreateRole: %v", err)
+	}
+	if err := env.store.SetRoleAccess(t.Context(), role.ID, []model.RoleAccess{
+		{ServiceName: "master", Component: "_table/*", VerbMask: model.VerbGet},
+		{ServiceName: "erp*", Component: "_schema/*", VerbMask: model.VerbGet},
+	}); err != nil {
+		t.Fatalf("SetRoleAccess: %v", err)
+	}
+	key := &model.APIKey{KeyHash: config.HashAPIKey("faucet_rename_existing_key"), KeyPrefix: "faucet_rename", RoleID: role.ID, IsActive: true}
+	if err := env.store.CreateAPIKey(t.Context(), key); err != nil {
+		t.Fatalf("CreateAPIKey: %v", err)
+	}
+
+	preview := env.do(t, "POST", "/api/v1/system/service/master/rename-preview", toJSON(t, map[string]string{"name": "erpmaster"}))
+	assertStatus(t, preview, http.StatusOK)
+	var plan struct {
+		ExactRuleCount int `json:"exact_rule_count"`
+		Affected       struct {
+			Count int `json:"count"`
+		} `json:"affected_roles"`
+		Patterns []renameRuleImpact `json:"wildcard_changes"`
+	}
+	decodeJSON(t, preview, &plan)
+	if plan.ExactRuleCount != 1 || plan.Affected.Count != 1 || len(plan.Patterns) != 1 || plan.Patterns[0].ServiceMatch != "erp*" {
+		t.Fatalf("unexpected rename preview: %+v", plan)
+	}
+
+	body := map[string]interface{}{"name": "erpmaster", "is_active": true, "read_only": false, "raw_sql_allowed": false}
+	blocked := env.do(t, "PUT", "/api/v1/system/service/master", toJSON(t, body))
+	assertStatus(t, blocked, http.StatusConflict)
+	if _, err := env.store.GetServiceByName(t.Context(), "master"); err != nil {
+		t.Fatalf("blocked rename changed source service: %v", err)
+	}
+
+	body["confirm_name_pattern_impact"] = true
+	saved := env.do(t, "PUT", "/api/v1/system/service/master", toJSON(t, body))
+	assertStatus(t, saved, http.StatusOK)
+	if _, err := env.store.GetServiceByName(t.Context(), "master"); err == nil {
+		t.Fatal("old service name remains after rename")
+	}
+	updated, err := env.store.GetServiceByName(t.Context(), "erpmaster")
+	if err != nil || updated.ID == 0 {
+		t.Fatalf("renamed service missing: service=%+v err=%v", updated, err)
+	}
+	if _, err := env.registry.Get("master"); err == nil {
+		t.Fatal("old registry entry remains")
+	}
+	if _, err := env.registry.Get("erpmaster"); err != nil {
+		t.Fatalf("new registry entry missing: %v", err)
+	}
+	updatedRole, err := env.store.GetRole(t.Context(), role.ID)
+	if err != nil {
+		t.Fatalf("GetRole: %v", err)
+	}
+	if len(updatedRole.Access) != 2 || updatedRole.Access[0].ServiceName != "erpmaster" || updatedRole.Access[1].ServiceName != "erp*" {
+		t.Fatalf("rename did not preserve exact/wildcard role rules: %+v", updatedRole.Access)
+	}
+	enforcer := rbac.NewEnforcer(env.store)
+	principal := &rbac.Principal{Type: rbac.PrincipalAPIKey, KeyID: key.ID, RoleID: role.ID}
+	if err := enforcer.Authorize(t.Context(), principal, "erpmaster", "_table/orders", model.VerbGet); err != nil {
+		t.Fatalf("renamed service authorization was not preserved: %v", err)
+	}
+	if err := enforcer.Authorize(t.Context(), principal, "erpmaster", "_table/orders", model.VerbPost); err == nil {
+		t.Fatal("rename unexpectedly expanded read permission into write access")
+	}
+	storedKey, err := env.store.GetAPIKeyByHash(t.Context(), key.KeyHash)
+	if err != nil || storedKey.ID != key.ID || storedKey.RoleID != role.ID {
+		t.Fatalf("API key binding changed during rename: key=%+v err=%v", storedKey, err)
+	}
+}
+
+func TestServiceRenameRejectsReservedAndExistingNames(t *testing.T) {
+	env := newTestEnv(t)
+	for _, name := range []string{"master", "other"} {
+		res := env.do(t, "POST", "/api/v1/system/service", toJSON(t, model.ServiceConfig{Name: name, Driver: "sqlite", DSN: ":memory:", IsActive: false}))
+		assertStatus(t, res, http.StatusCreated)
+	}
+	reserved := env.do(t, "PUT", "/api/v1/system/service/master", toJSON(t, map[string]interface{}{"name": "system", "is_active": false}))
+	assertStatus(t, reserved, http.StatusBadRequest)
+	duplicate := env.do(t, "PUT", "/api/v1/system/service/master", toJSON(t, map[string]interface{}{"name": "OTHER", "is_active": false}))
+	assertStatus(t, duplicate, http.StatusConflict)
+}
+
+func TestServiceRenameOnlyChangesNameAndPreservesOmittedSettings(t *testing.T) {
+	env := newTestEnv(t)
+	created := env.do(t, "POST", "/api/v1/system/service", toJSON(t, model.ServiceConfig{
+		Name: "master", Driver: "sqlite", DSN: ":memory:", IsActive: true, ReadOnly: true, RawSQL: true,
+	}))
+	assertStatus(t, created, http.StatusCreated)
+	updated := env.do(t, "PUT", "/api/v1/system/service/master", toJSON(t, map[string]string{"name": "renamed"}))
+	assertStatus(t, updated, http.StatusOK)
+	svc, err := env.store.GetServiceByName(t.Context(), "renamed")
+	if err != nil {
+		t.Fatalf("renamed service lookup: %v", err)
+	}
+	if !svc.IsActive || !svc.ReadOnly || !svc.RawSQL || svc.DSN != ":memory:" {
+		t.Fatalf("rename changed settings that were not present in request: %+v", svc)
+	}
+	if _, err := env.registry.Get("renamed"); err != nil {
+		t.Fatalf("active service was not retained under new name: %v", err)
+	}
 }
 
 func TestUpdateService_NotFound(t *testing.T) {

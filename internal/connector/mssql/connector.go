@@ -76,6 +76,34 @@ func (c *MSSQLConnector) DB() *sqlx.DB {
 	return c.db
 }
 
+// DiscoverDatabases lists online databases for which the login has access.
+// SQL Server returns the system-catalog result directly; no sysadmin role is
+// required and database names are not interpolated into SQL.
+func (c *MSSQLConnector) DiscoverDatabases(ctx context.Context) ([]connector.DatabaseInfo, error) {
+	rows, err := c.db.QueryxContext(ctx, `SELECT TOP (500) name, CASE WHEN database_id <= 4 THEN 1 ELSE 0 END AS is_system
+		FROM sys.databases
+		WHERE state = 0 AND HAS_DBACCESS(name) = 1
+		ORDER BY name`)
+	if err != nil {
+		return nil, fmt.Errorf("query SQL Server database catalog: %w", err)
+	}
+	defer rows.Close()
+	items := make([]connector.DatabaseInfo, 0)
+	for rows.Next() {
+		var item connector.DatabaseInfo
+		var system int
+		if err := rows.Scan(&item.Name, &system); err != nil {
+			return nil, err
+		}
+		item.IsSystem = system != 0
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 // DriverName returns the driver identifier for SQL Server.
 func (c *MSSQLConnector) DriverName() string { return "mssql" }
 

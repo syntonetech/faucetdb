@@ -19,6 +19,24 @@ type mockConnector struct {
 	cfg          ConnectionConfig
 }
 
+type mockDatabaseDiscoverer struct {
+	*mockConnector
+	items         []DatabaseInfo
+	connectedOnce bool
+}
+
+func (m *mockDatabaseDiscoverer) Connect(cfg ConnectionConfig) error {
+	if err := m.mockConnector.Connect(cfg); err != nil {
+		return err
+	}
+	m.connectedOnce = true
+	return nil
+}
+
+func (m *mockDatabaseDiscoverer) DiscoverDatabases(context.Context) ([]DatabaseInfo, error) {
+	return m.items, nil
+}
+
 func (m *mockConnector) Connect(cfg ConnectionConfig) error {
 	if cfg.DSN == "fail" {
 		return fmt.Errorf("mock connect failure")
@@ -32,8 +50,8 @@ func (m *mockConnector) Disconnect() error {
 	m.connected = false
 	return nil
 }
-func (m *mockConnector) Ping(_ context.Context) error                          { return nil }
-func (m *mockConnector) DB() *sqlx.DB                                          { return nil }
+func (m *mockConnector) Ping(_ context.Context) error { return nil }
+func (m *mockConnector) DB() *sqlx.DB                 { return nil }
 func (m *mockConnector) BeginTx(_ context.Context, _ *sql.TxOptions) (*sqlx.Tx, error) {
 	return nil, fmt.Errorf("mock: transactions not supported")
 }
@@ -62,7 +80,7 @@ func (m *mockConnector) BuildDelete(_ context.Context, _ DeleteRequest) (string,
 func (m *mockConnector) BuildCount(_ context.Context, _ CountRequest) (string, []interface{}, error) {
 	return "", nil, nil
 }
-func (m *mockConnector) CreateTable(_ context.Context, _ model.TableSchema) error  { return nil }
+func (m *mockConnector) CreateTable(_ context.Context, _ model.TableSchema) error { return nil }
 func (m *mockConnector) AlterTable(_ context.Context, _ string, _ []SchemaChange) error {
 	return nil
 }
@@ -70,11 +88,11 @@ func (m *mockConnector) DropTable(_ context.Context, _ string) error { return ni
 func (m *mockConnector) CallProcedure(_ context.Context, _ string, _ map[string]interface{}) ([]map[string]interface{}, error) {
 	return nil, nil
 }
-func (m *mockConnector) DriverName() string              { return "mock" }
+func (m *mockConnector) DriverName() string                 { return "mock" }
 func (m *mockConnector) QuoteIdentifier(name string) string { return `"` + name + `"` }
-func (m *mockConnector) SupportsReturning() bool         { return false }
-func (m *mockConnector) SupportsUpsert() bool            { return false }
-func (m *mockConnector) ParameterPlaceholder(_ int) string { return "?" }
+func (m *mockConnector) SupportsReturning() bool            { return false }
+func (m *mockConnector) SupportsUpsert() bool               { return false }
+func (m *mockConnector) ParameterPlaceholder(_ int) string  { return "?" }
 
 // ---------------------------------------------------------------------------
 // Registry tests
@@ -87,6 +105,25 @@ func TestNewRegistry(t *testing.T) {
 	}
 	if len(r.ListServices()) != 0 {
 		t.Error("new registry should have no services")
+	}
+}
+
+func TestRegistryDiscoverDatabasesUsesTemporaryConnector(t *testing.T) {
+	r := NewRegistry()
+	conn := &mockDatabaseDiscoverer{mockConnector: &mockConnector{}, items: []DatabaseInfo{{Name: "master", IsSystem: true}, {Name: "erp"}}}
+	r.RegisterDriver("discover", func() Connector { return conn })
+	got, err := r.DiscoverDatabases(context.Background(), ConnectionConfig{Driver: "discover", DSN: "ephemeral"})
+	if err != nil {
+		t.Fatalf("DiscoverDatabases: %v", err)
+	}
+	if !conn.connectedOnce || conn.connected || !conn.disconnected || conn.cfg.MaxOpenConns != 1 || conn.cfg.MaxIdleConns != 1 {
+		t.Fatalf("temporary connector lifecycle/config incorrect: connected=%v disconnected=%v cfg=%+v", conn.connected, conn.disconnected, conn.cfg)
+	}
+	if len(r.ListServices()) != 0 {
+		t.Fatalf("database discovery registered temporary connector: %v", r.ListServices())
+	}
+	if len(got) != 2 || got[0].Name != "master" || !got[0].IsSystem || got[1].Name != "erp" {
+		t.Fatalf("unexpected discovered databases: %+v", got)
 	}
 }
 

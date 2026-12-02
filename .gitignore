@@ -42,6 +42,8 @@ faucet.yaml
 
 # GoReleaser
 dist/
+!internal/ui/dist/
+!internal/ui/dist/**
 
 # Benchmark results (keep template)
 benchmarks/results/*.json

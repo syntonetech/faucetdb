@@ -26,10 +26,11 @@ const (
 
 // testEnv holds shared state for handler integration tests.
 type testEnv struct {
-	store   *config.Store
-	authSvc *service.AuthService
-	handler *SystemHandler
-	router  chi.Router
+	store    *config.Store
+	authSvc  *service.AuthService
+	registry *connector.Registry
+	handler  *SystemHandler
+	router   chi.Router
 }
 
 // newTestEnv creates a fresh test environment with an in-memory config store,
@@ -57,7 +58,9 @@ func newTestEnv(t *testing.T) *testEnv {
 
 		r.Get("/service", sysHandler.ListServices)
 		r.Post("/service", sysHandler.CreateService)
+		r.Post("/service/discover-databases", sysHandler.DiscoverDatabases)
 		r.Get("/service/{serviceName}", sysHandler.GetService)
+		r.Post("/service/{serviceName}/rename-preview", sysHandler.PreviewServiceRename)
 		r.Put("/service/{serviceName}", sysHandler.UpdateService)
 		r.Delete("/service/{serviceName}", sysHandler.DeleteService)
 		r.Get("/service/{serviceName}/test", sysHandler.TestConnection)
@@ -81,10 +84,11 @@ func newTestEnv(t *testing.T) *testEnv {
 	})
 
 	return &testEnv{
-		store:   store,
-		authSvc: authSvc,
-		handler: sysHandler,
-		router:  r,
+		store:    store,
+		authSvc:  authSvc,
+		registry: registry,
+		handler:  sysHandler,
+		router:   r,
 	}
 }
 

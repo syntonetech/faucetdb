@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 	"github.com/faucetdb/faucet/internal/config"
 	"github.com/faucetdb/faucet/internal/connector"
 	"github.com/faucetdb/faucet/internal/model"
+	"github.com/faucetdb/faucet/internal/rbac"
 	"github.com/faucetdb/faucet/internal/service"
 )
 
@@ -264,6 +266,10 @@ func (h *SystemHandler) CreateService(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Service name is required")
 		return
 	}
+	if err := validateServiceAPIName(svc.Name); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if svc.Driver == "" {
 		writeError(w, http.StatusBadRequest, "Driver is required")
 		return
@@ -277,9 +283,14 @@ func (h *SystemHandler) CreateService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Check for name collision.
-	existing, err := h.store.GetServiceByName(r.Context(), svc.Name)
-	if err == nil && existing != nil {
+	// Match rename's case-insensitive collision policy so names that differ
+	// only by case cannot resolve ambiguously across routes or RBAC rules.
+	nameExists, err := h.store.ServiceNameExists(r.Context(), svc.Name, 0)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "Could not check API name")
+		return
+	}
+	if nameExists {
 		writeError(w, http.StatusConflict, "Service already exists: "+svc.Name)
 		return
 	}
@@ -351,11 +362,68 @@ func (h *SystemHandler) UpdateService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var updates model.ServiceConfig
-	present, err := readJSONFields(r, &updates)
+	var request struct {
+		model.ServiceConfig
+		ConfirmNamePatternImpact bool `json:"confirm_name_pattern_impact"`
+	}
+	present, err := readJSONFields(r, &request)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "Invalid request body: "+err.Error())
 		return
+	}
+	updates := request.ServiceConfig
+	oldName := existing.Name
+	newName := oldName
+	if present["name"] {
+		newName = updates.Name
+		if err := validateServiceAPIName(newName); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if newName != oldName {
+			if exists, err := h.store.ServiceNameExists(r.Context(), newName, existing.ID); err != nil {
+				writeError(w, http.StatusInternalServerError, "Could not check API name")
+				return
+			} else if exists {
+				writeError(w, http.StatusConflict, "A service with this API name already exists")
+				return
+			}
+		}
+	}
+
+	var renameReview map[string]interface{}
+	var renameSucceeded bool
+	if newName != oldName {
+		renameReview, err = inspectServiceRename(r.Context(), h.store, oldName, newName)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "Could not inspect role rules")
+			return
+		}
+		impacts, _ := renameReview["wildcard_changes"].([]renameRuleImpact)
+		if len(impacts) > 0 && !request.ConfirmNamePatternImpact {
+			writeJSON(w, http.StatusConflict, map[string]interface{}{"error": "API name change affects service-pattern permissions; review and explicitly confirm the displayed changes", "rename_preview": renameReview})
+			return
+		}
+		principal := rbac.PrincipalFromContext(r.Context())
+		adminID := int64(0)
+		if principal != nil {
+			adminID = principal.AdminID
+		}
+		roleCount := 0
+		ruleCount := 0
+		if affected, ok := renameReview["affected_roles"].(map[string]interface{}); ok {
+			roleCount, _ = affected["count"].(int)
+		}
+		if count, ok := renameReview["exact_rule_count"].(int); ok {
+			ruleCount = count
+		}
+		defer func() {
+			outcome := "failed"
+			if renameSucceeded {
+				outcome = "succeeded"
+			}
+			slog.Default().Info("admin service API name change", "admin_id", adminID, "service_id", existing.ID, "old_api_name", oldName, "new_api_name", newName, "affected_role_count", roleCount, "exact_rule_count", ruleCount, "result", outcome)
+		}()
 	}
 
 	// Apply non-zero updates to the existing service.
@@ -383,11 +451,32 @@ func (h *SystemHandler) UpdateService(w http.ResponseWriter, r *http.Request) {
 	if updates.Schema != "" || present["schema"] {
 		existing.Schema = updates.Schema
 	}
-	existing.ReadOnly = updates.ReadOnly
-	existing.RawSQL = updates.RawSQL
-	existing.IsActive = updates.IsActive
+	existing.Name = newName
+	if present["read_only"] {
+		existing.ReadOnly = updates.ReadOnly
+	}
+	if present["raw_sql_allowed"] {
+		existing.RawSQL = updates.RawSQL
+	}
+	if present["is_active"] {
+		existing.IsActive = updates.IsActive
+	}
 
-	if err := h.store.UpdateService(r.Context(), existing); err != nil {
+	if newName != oldName {
+		moved, moveErr := h.registry.Rename(oldName, newName)
+		if moveErr != nil {
+			writeError(w, http.StatusConflict, "The new API name is already active")
+			return
+		}
+		if err := h.store.UpdateServiceAndRename(r.Context(), existing, oldName); err != nil {
+			if moved {
+				_, _ = h.registry.Rename(newName, oldName)
+			}
+			writeError(w, http.StatusConflict, "Could not save API name change; no service or role rules were changed")
+			return
+		}
+		renameSucceeded = true
+	} else if err := h.store.UpdateService(r.Context(), existing); err != nil {
 		writeError(w, http.StatusInternalServerError, "Failed to update service: "+err.Error())
 		return
 	}

@@ -1,4 +1,4 @@
-# Faucet v0.1.15-syntone.4 Windows amd64
+# Faucet v0.1.15-syntone.5 Windows amd64
 
 本发行包为企业 Fork 候选版本。`faucet.exe` 内嵌 Web UI，服务器不需要 Node.js。
 运行 `faucet.exe version --json` 可核对版本、构建 Commit 和 Go 版本。

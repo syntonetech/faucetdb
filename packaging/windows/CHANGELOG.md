@@ -1,19 +1,24 @@
-# v0.1.15-syntone.4
+# v0.1.15-syntone.5
 
-- Expose the mcp-go v1.7.0 exact Host allowlist as `mcp.allowed_hosts` and `FAUCET_MCP_ALLOWED_HOSTS` for reverse-proxy deployments. The SDK loopback/DNS-rebinding protection remains enabled; empty configuration retains its original default behavior.
-- Validate YAML sequence element types, reject malformed authorities and wildcard Host entries at startup.
-- Replace the Windows example config with a Chinese-documented template containing only keys the current YAML/Viper code reads. Keep the generated JWT secret and SQLite-managed business configuration outside the template.
-- Add proxy Host/Origin independence, SDK port/case matching, invalid configuration, and release-template loading regression tests.
-- Add PowerShell 5.1 IIS/Nginx deployment, backup and rollback instructions. Preserve Start.bat's `stdin=NUL` and HttpPlatformHandler dynamic port.
+## Added
 
-## Configuration change from .3 to .4
+- Admin-only temporary database discovery for SQL Server and PostgreSQL. Results are capped, connections have a bounded timeout and are closed; failed discovery retains manual database entry.
+- Editable data-source API/service name with route preview and explicit review of service-pattern RBAC changes.
+- Transactional rename synchronization for exact role rules and stored schema contracts while preserving service ID, API keys, role IDs and DSN/database settings.
+- Bilingual role templates for read-only, AI SQL, structured maintenance and full access over explicitly selected services.
 
-**New:** `mcp.allowed_hosts` (YAML string sequence) and `FAUCET_MCP_ALLOWED_HOSTS` (whitespace-separated environment string). Add only the public Host actually forwarded by the trusted proxy, for example `faucet.di.syntone.cc`. YAML should use a list. A host without a port matches any port per mcp-go; a host with a port is restricted to that authority (with SDK's default 80/443 matching behavior).
+## Security and compatibility
 
-**Unchanged:** `mcp.allowed_origins`, `mcp.max_body_size`, `cors.allowed_origins`, `server.host`, `server.port`, JWT secret persistence, and all SQLite-backed business configuration. Host and Origin remain separate checks. No existing config is overwritten or migrated automatically.
+- The database discovery endpoint is within the administrator JWT/role route group; API keys cannot call it. Temporary credentials and DSNs are not returned or logged.
+- Wildcard role rules are not rewritten. If their effective service match changes, rename is rejected until the administrator confirms the displayed impact.
+- SQL Server/PostgreSQL database discovery does not require sysadmin/superuser and does not add a connector or protocol.
+- No dependency versions, YAML keys, SQLite schema, MCP tools/resources, API key authentication, RBAC semantics, Host/Origin protection or IIS startup behavior changed.
+- Existing roles are not transformed on open. Applying a template to a role requires explicit confirmation before its rules are replaced.
 
-**Not carried forward from the old `faucet config init` text:** sample entries such as `mcp.enabled`, `mcp.transport`, `server.enable_ui`, nested `server.cors`, `server.read_timeout`, `server.write_timeout`, top-level `services`, `config_db`, `auth.api_key_header`, `rate_limit`, `log`, and YAML `telemetry.enabled` are not read by the current HTTP serve path. Unknown YAML keys are not globally rejected by this change; service, role, API key, admin, and telemetry persistence configuration remains in SQLite, with `FAUCET_TELEMETRY=0` as the telemetry opt-out.
+## Configuration and upgrade
 
-## Older candidate versions
+No .4-to-.5 YAML or environment-variable changes. Do not overwrite the actual `faucet.yaml` or SQLite data during upgrade. Back up the complete Data directory, actual YAML, `Start.bat`, `web.config`, and relevant Nginx configuration before deployment. Follow `WINDOWS-DEPLOYMENT.md`.
 
-See the .1, .2 and .3 release notes retained in the project history and previously delivered archives. This file replaces the stale Windows package changelog and records only the .4 delta.
+## Validation limits
+
+Automated tests and local Windows EXE MCP smoke are recorded in the candidate verification report. Real SQL Server/PostgreSQL, IIS/Nginx/TLS/firewall, and Codex client acceptance remain required before public production exposure.

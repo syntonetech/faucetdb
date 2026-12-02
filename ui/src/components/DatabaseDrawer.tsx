@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { apiFetch, errorMessage } from '../hooks/useApi';
 import { EngineId } from '../lib/drivers';
 import { useI18n } from '../i18n/provider';
@@ -11,13 +11,14 @@ import {
   dbFormFromService,
   dbFormSource,
   dbFormToRequest,
+  DiscoveredDatabase,
   emptyDbForm,
   probeConnection,
   probeKey,
   validateDbForm,
 } from './ConnectionForm';
 import { FlowLine, FlowState } from './FlowLine';
-import { Drawer } from './Overlay';
+import { confirm, Drawer } from './Overlay';
 import { Button, Notice } from './ui';
 
 /** Practical next steps for the errors people hit most when connecting. */
@@ -60,6 +61,7 @@ export interface DatabaseEditorOptions {
  * setup so both behave the same.
  */
 export function useDatabaseEditor({ open, editing, initialEngine, onSaved }: DatabaseEditorOptions) {
+  const { t } = useI18n();
   const [form, setForm] = useState<DbForm>(emptyDbForm());
   const [initial, setInitial] = useState<DbForm>(emptyDbForm());
   const [errors, setErrors] = useState<FormErrors>({});
@@ -68,6 +70,11 @@ export function useDatabaseEditor({ open, editing, initialEngine, onSaved }: Dat
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [offerSaveAnyway, setOfferSaveAnyway] = useState(false);
+  const [databaseDiscovery, setDatabaseDiscovery] = useState<{ key: string; items: DiscoveredDatabase[] } | null>(null);
+  const [databaseDiscoveryError, setDatabaseDiscoveryError] = useState<string | null>(null);
+  const [discoveringDatabases, setDiscoveringDatabases] = useState(false);
+  const currentForm = useRef(form);
+  currentForm.current = form;
 
   useEffect(() => {
     if (!open) return;
@@ -78,18 +85,48 @@ export function useDatabaseEditor({ open, editing, initialEngine, onSaved }: Dat
     setProbe(null);
     setSaveError(null);
     setOfferSaveAnyway(false);
+    setDatabaseDiscovery(null);
+    setDatabaseDiscoveryError(null);
   }, [open, editing, initialEngine]);
+
+  function discoveryKey(f: DbForm): string {
+    return JSON.stringify({ engine: f.engine, mode: f.mode, host: f.host, port: f.port, username: f.username, password: f.password, sslMode: f.sslMode, trustCert: f.trustCert, account: f.account, role: f.role });
+  }
 
   const currentKey = probeKey(form);
   const freshProbe = probe && probe.key === currentKey ? probe : null;
   const flow: FlowState = testing ? 'testing' : freshProbe ? (freshProbe.ok ? 'live' : 'error') : 'idle';
 
   function update(f: DbForm) {
+    if (discoveryKey(f) !== discoveryKey(form)) {
+      setDatabaseDiscovery(null);
+      setDatabaseDiscoveryError(null);
+    }
     setForm(f);
     setOfferSaveAnyway(false);
     setSaveError(null);
     // Clear field errors as they get fixed.
     if (Object.keys(errors).length) setErrors(validateDbForm(f, !!editing));
+  }
+
+  async function discoverDatabases() {
+    if (form.mode !== 'fields' || (form.engine !== 'postgres' && form.engine !== 'mssql')) return;
+    const key = discoveryKey(form);
+    setDiscoveringDatabases(true);
+    setDatabaseDiscoveryError(null);
+    try {
+      const body = dbFormToRequest(form);
+      if (editing) body.name = editing.name;
+      else delete body.name;
+      const result = await apiFetch('/api/v1/system/service/discover-databases', { method: 'POST', body });
+      const items = Array.isArray(result.databases) ? result.databases as DiscoveredDatabase[] : [];
+      if (discoveryKey(currentForm.current) === key) setDatabaseDiscovery({ key, items });
+      if (items.length === 0) setDatabaseDiscoveryError('No databases are visible to this account. You can enter the database name manually.');
+    } catch (err) {
+      if (discoveryKey(currentForm.current) === key) setDatabaseDiscoveryError(errorMessage(err, 'Could not discover databases. You can enter the database name manually.'));
+    } finally {
+      setDiscoveringDatabases(false);
+    }
   }
 
   async function runTest(): Promise<ProbeResult | null> {
@@ -116,6 +153,7 @@ export function useDatabaseEditor({ open, editing, initialEngine, onSaved }: Dat
       read_only: body.read_only,
       raw_sql_allowed: body.raw_sql_allowed,
     };
+    if (form.name.trim() !== initial.name.trim()) out.name = form.name.trim();
     // Send schema whenever it changed, including clearing it.
     if (form.schema.trim() !== initial.schema.trim()) out.schema = form.schema.trim();
     if (body.private_key_path) out.private_key_path = body.private_key_path;
@@ -147,6 +185,18 @@ export function useDatabaseEditor({ open, editing, initialEngine, onSaved }: Dat
     setSaving(true);
     try {
       const body = requestBody();
+      if (editing && form.name.trim() !== editing.name) {
+        const preview = await apiFetch(`/api/v1/system/service/${encodeURIComponent(editing.name)}/rename-preview`, { method: 'POST', body: { name: form.name.trim() } });
+        const affected = preview.affected_roles || {};
+        const impacts = Array.isArray(preview.wildcard_changes) ? preview.wildcard_changes : [];
+        const accepted = await confirm({
+          title: t('database.renameConfirmTitle', { oldName: editing.name, newName: form.name.trim() }),
+          body: <div class="flex flex-col gap-2"><p>{t('database.renameConfirmHelp', { oldUrl: `/api/v1/${editing.name}/`, newUrl: `/api/v1/${form.name.trim()}/`, exactRules: preview.exact_rule_count || 0, roleCount: affected.count || 0 })}</p>{impacts.length > 0 && <><p class="font-medium">{t('database.renamePatternWarning')}</p><ul class="list-disc pl-5">{impacts.map((impact: any, i: number) => <li key={i}><span class="font-mono">{impact.role_name}</span>: <span class="font-mono">{impact.service_pattern}</span> / <span class="font-mono">{impact.component}</span> ({impact.old_matches ? t('database.renameMatchedBefore') : t('database.renameDidNotMatchBefore')} → {impact.new_matches ? t('database.renameMatchesAfter') : t('database.renameNoLongerMatches')})</li>)}</ul></>}</div>,
+          confirmLabel: t('database.renameConfirmAction'),
+        });
+        if (!accepted) return;
+        if (impacts.length > 0) body.confirm_name_pattern_impact = true;
+      }
       const svc: any = editing
         ? await apiFetch(`/api/v1/system/service/${encodeURIComponent(editing.name)}`, { method: 'PUT', body })
         : await apiFetch('/api/v1/system/service', { method: 'POST', body });
@@ -158,7 +208,8 @@ export function useDatabaseEditor({ open, editing, initialEngine, onSaved }: Dat
     }
   }
 
-  return { form, update, errors, flow, freshProbe, testing, saving, saveError, offerSaveAnyway, runTest, save, editing: !!editing };
+  const currentDiscovery = databaseDiscovery?.key === discoveryKey(form) ? databaseDiscovery.items : [];
+  return { form, update, errors, flow, freshProbe, testing, saving, saveError, offerSaveAnyway, runTest, discoverDatabases, discoveredDatabases: currentDiscovery, databaseDiscoveryError, discoveringDatabases, save, editing: !!editing };
 }
 
 export type DatabaseEditor = ReturnType<typeof useDatabaseEditor>;
@@ -186,7 +237,7 @@ export function DatabaseEditorBody({ editor }: { editor: DatabaseEditor }) {
         ))}
       {saveError && <Notice tone="bad" title={t('database.notSaved')}>{saveError}</Notice>}
 
-      <ConnectionForm form={form} onChange={editor.update} errors={editor.errors} editing={editor.editing} />
+      <ConnectionForm form={form} onChange={editor.update} errors={editor.errors} editing={editor.editing} onDiscoverDatabases={editor.discoverDatabases} discoveredDatabases={editor.discoveredDatabases} discoveringDatabases={editor.discoveringDatabases} discoveryError={editor.databaseDiscoveryError} />
     </div>
   );
 }

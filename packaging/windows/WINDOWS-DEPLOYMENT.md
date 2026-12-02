@@ -1,6 +1,6 @@
 # Windows Server 2022 IIS/Nginx 部署与验收
 
-适用于 Faucet v0.1.15-syntone.4。本文只提供操作步骤，不代表已经连接或修改生产环境。所有 PowerShell 命令均为可单独复制执行的一行，兼容 Windows PowerShell 5.1。
+适用于 Faucet v0.1.15-syntone.5。本文只提供操作步骤，不代表已经连接或修改生产环境。所有 PowerShell 命令均为可单独复制执行的一行，兼容 Windows PowerShell 5.1。
 
 ## 现场参数
 
@@ -64,11 +64,11 @@ $b='D:\Faucet\Backup\pre-v4-'+(Get-Date -Format yyyyMMddHHmmss); New-Item -ItemT
 以下每条都是独立的一行命令；目录和文件名需按实际暂存目录调整。
 
 ```powershell
-Get-FileHash -LiteralPath D:\Staging\faucet_v0.1.15-syntone.4_windows_amd64.zip -Algorithm SHA256
-Get-Content -LiteralPath D:\Staging\faucet_v0.1.15-syntone.4_windows_amd64.zip.sha256
+Get-FileHash -LiteralPath D:\Staging\faucet_v0.1.15-syntone.5_windows_amd64.zip -Algorithm SHA256
+Get-Content -LiteralPath D:\Staging\faucet_v0.1.15-syntone.5_windows_amd64.zip.sha256
 Import-Module WebAdministration; Stop-WebAppPool -Name Faucet
 Get-CimInstance Win32_Process -Filter "Name='faucet.exe'" | Where-Object { $_.CommandLine -like '*D:\Faucet\Web\faucet.exe*' } | Select-Object ProcessId,CommandLine
-Expand-Archive -LiteralPath D:\Staging\faucet_v0.1.15-syntone.4_windows_amd64.zip -DestinationPath D:\Staging\faucet-v4 -Force
+Expand-Archive -LiteralPath D:\Staging\faucet_v0.1.15-syntone.5_windows_amd64.zip -DestinationPath D:\Staging\faucet-v4 -Force
 Copy-Item -LiteralPath D:\Staging\faucet-v4\faucet.exe -Destination D:\Faucet\Web\faucet.exe -Force
 Copy-Item -LiteralPath D:\Staging\faucet-v4\Start.bat -Destination D:\Faucet\Web\Start.bat -Force
 Copy-Item -LiteralPath D:\Staging\faucet-v4\web.config -Destination D:\Faucet\Web\web.config -Force

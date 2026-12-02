@@ -150,7 +150,9 @@ func (s *Server) setupRouter() {
 				// Service management
 				r.Get("/service", sysHandler.ListServices)
 				r.Post("/service", sysHandler.CreateService)
+				r.Post("/service/discover-databases", sysHandler.DiscoverDatabases)
 				r.Get("/service/{serviceName}", sysHandler.GetService)
+				r.Post("/service/{serviceName}/rename-preview", sysHandler.PreviewServiceRename)
 				r.Put("/service/{serviceName}", sysHandler.UpdateService)
 				r.Delete("/service/{serviceName}", sysHandler.DeleteService)
 				r.Get("/service/{serviceName}/test", sysHandler.TestConnection)
