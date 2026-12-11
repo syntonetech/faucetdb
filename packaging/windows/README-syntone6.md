@@ -48,6 +48,6 @@ mcp:
 
 ## 升级和回退
 
-升级只替换 Web 程序文件和 `Config\faucet.yaml.example`，不得覆盖实际 `Config\faucet.yaml` 或删除旧键。将 `mcp.allowed_hosts` 合并到现有配置后，保留 `Data` 中的 SQLite、已生成 JWT Secret、管理员、API Key、角色及数据源。应用程序池停止且确认 Faucet 进程退出后，先备份整个 Data 目录和 `Start.bat`。具体单行 PowerShell 5.1 命令及回退步骤见随包 Windows 部署手册。
+升级只替换 Web 程序文件和 `Config\faucet.yaml.example`，不得覆盖实际 `Config\faucet.yaml` 或删除旧键。本次版本不新增 YAML 键，保留实际 YAML 原样，并保留 `Data` 中的 SQLite、已生成 JWT Secret、管理员、API Key、角色及数据源。应用程序池停止且确认 Faucet 进程退出后，先备份整个 Data 目录和 `Start.bat`。具体单行 PowerShell 5.1 命令及回退步骤见随包 Windows 部署手册。
 
 现场尚未验收前，本包不构成公网开放批准。验收需覆盖 IIS 生命周期、Nginx/TLS/防火墙、有效 API Key MCP initialize 和工具调用、Origin 策略及 SQL Server/PostgreSQL 隔离实例。

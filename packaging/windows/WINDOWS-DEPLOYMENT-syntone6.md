@@ -44,19 +44,19 @@ cors:
 4. IIS 的 `Start.bat` 必须保留 `--host 127.0.0.1 --port %HTTP_PLATFORM_PORT%` 及 `< NUL`。Nginx 到 IIS 应继续发送 `Host: faucet.di.syntone.cc`；不要把所有 Host 放开。公网只代理精确 `/mcp`，其他路径继续走当前管理端 allowIP ACL。
 5. 应用程序池身份只获得 Web 读取/执行权限，以及 Config、Data、Logs 的必要修改权限；Backup 限制给运维管理员。
 
-## 从 .3 升级到 .4
+## 从 .5 升级到 .6
 
 1. 把 ZIP 放到受控暂存目录，检查 ZIP SHA256 并与发行方提供的 `.sha256` 文件比对。
 2. 停止应用程序池，确认指向该安装目录的 Faucet 进程全部退出。进程未退出时不要备份或覆盖文件。
 3. 进程退出后，备份完整 SQLite Data 目录、实际配置和旧 Start.bat；同时备份当前 EXE、web.config 以供回退。
 4. 解压至暂存目录。更新 `D:\Faucet\Web\faucet.exe`、`Start.bat`、`web.config`、`D:\Faucet\Config\faucet.yaml.example`。不要把示例模板复制到 `faucet.yaml`。
-5. 仅在现有 YAML 的 `mcp:` 下增加 `allowed_hosts: [faucet.di.syntone.cc]` 等价的序列配置；保留原有字段和值，不删除未知旧键。其他浏览器来源需按实际 Origin 精确配置。
+5. 本次 .5 至 .6 不新增 YAML 键。升级时保留实际 faucet.yaml 的所有现有字段和值，不要把示例模板覆盖到实际配置。
 6. 确认配置文件仍有效，启动应用程序池并逐项完成现场验收。不要在验收完成前放开公网访问。
 
 准备唯一备份目录并复制数据、配置和启动脚本（一行命令会整体执行；若目标路径已存在，请更换其中的时间后缀）：
 
 ```powershell
-$b='D:\Faucet\Backup\pre-v4-'+(Get-Date -Format yyyyMMddHHmmss); New-Item -ItemType Directory -Path $b; Copy-Item -LiteralPath D:\Faucet\Data -Destination (Join-Path $b 'Data') -Recurse; Copy-Item -LiteralPath D:\Faucet\Config\faucet.yaml -Destination (Join-Path $b 'faucet.yaml'); Copy-Item -LiteralPath D:\Faucet\Web\Start.bat -Destination (Join-Path $b 'Start.bat'); Copy-Item -LiteralPath D:\Faucet\Web\faucet.exe -Destination (Join-Path $b 'faucet.exe'); Copy-Item -LiteralPath D:\Faucet\Web\web.config -Destination (Join-Path $b 'web.config')
+$b='D:\Faucet\Backup\pre-v6-'+(Get-Date -Format yyyyMMddHHmmss); New-Item -ItemType Directory -Path $b; Copy-Item -LiteralPath D:\Faucet\Data -Destination (Join-Path $b 'Data') -Recurse; Copy-Item -LiteralPath D:\Faucet\Config\faucet.yaml -Destination (Join-Path $b 'faucet.yaml'); Copy-Item -LiteralPath D:\Faucet\Web\Start.bat -Destination (Join-Path $b 'Start.bat'); Copy-Item -LiteralPath D:\Faucet\Web\faucet.exe -Destination (Join-Path $b 'faucet.exe'); Copy-Item -LiteralPath D:\Faucet\Web\web.config -Destination (Join-Path $b 'web.config')
 ```
 
 ## PowerShell 5.1 升级命令
@@ -66,7 +66,7 @@ $b='D:\Faucet\Backup\pre-v4-'+(Get-Date -Format yyyyMMddHHmmss); New-Item -ItemT
 ```powershell
 Get-FileHash -LiteralPath D:\Staging\faucet_v0.1.15-syntone.6_windows_amd64.zip -Algorithm SHA256
 Get-Content -LiteralPath D:\Staging\faucet_v0.1.15-syntone.6_windows_amd64.zip.sha256
-Import-Module WebAdministration; Stop-WebAppPool -Name Faucet
+Import-Module WebAdministration; Stop-WebAppPool -Name Faucet; $p=@(Get-CimInstance Win32_Process -Filter "Name='faucet.exe'" | Where-Object { $_.CommandLine -like '*D:\Faucet\Web\faucet.exe*' }); if ($p.Count -gt 0) { throw 'Faucet process remains; do not back up or replace files.' }
 Get-CimInstance Win32_Process -Filter "Name='faucet.exe'" | Where-Object { $_.CommandLine -like '*D:\Faucet\Web\faucet.exe*' } | Select-Object ProcessId,CommandLine
 Expand-Archive -LiteralPath D:\Staging\faucet_v0.1.15-syntone.6_windows_amd64.zip -DestinationPath D:\Staging\faucet-v6 -Force
 Copy-Item -LiteralPath D:\Staging\faucet-v6\faucet.exe -Destination D:\Faucet\Web\faucet.exe -Force
@@ -79,17 +79,17 @@ Import-Module WebAdministration; Start-WebAppPool -Name Faucet
 
 进程检查命令应无输出；若仍有该目录的 Faucet 进程，先调查并停止它，再进行备份或替换。ZIP 提供的 `checksums.txt` 还需对 EXE、SBOM、Start.bat、web.config、Nginx 样例和配置模板逐项验证。
 
-## 回退
+## 回退到 .5
 
-若 .4 现场验收失败，先停止应用程序池并确认进程退出，再从同一备份目录恢复 EXE、Start.bat、web.config 和实际配置。SQLite Data 只在升级过程中已经发生数据格式迁移且确认需要回退时，才从一致性备份整体恢复；本版本不迁移或重置 SQLite。恢复完成后再启动应用程序池并重新验证 .3。
+若 .6 现场验收失败，先停止应用程序池并确认进程退出，再从同一备份目录恢复 EXE、Start.bat、web.config 和实际配置。SQLite Data 只在升级过程中已经发生数据格式迁移且确认需要回退时，才从一致性备份整体恢复；本版本不迁移或重置 SQLite。恢复完成后再启动应用程序池并重新验证 .5。
 
 ```powershell
-Import-Module WebAdministration; Stop-WebAppPool -Name Faucet
+Import-Module WebAdministration; Stop-WebAppPool -Name Faucet; $p=@(Get-CimInstance Win32_Process -Filter "Name='faucet.exe'" | Where-Object { $_.CommandLine -like '*D:\Faucet\Web\faucet.exe*' }); if ($p.Count -gt 0) { throw 'Faucet process remains; do not back up or replace files.' }
 Get-CimInstance Win32_Process -Filter "Name='faucet.exe'" | Where-Object { $_.CommandLine -like '*D:\Faucet\Web\faucet.exe*' } | Select-Object ProcessId,CommandLine
-Copy-Item -LiteralPath (Join-Path ((Get-ChildItem D:\Faucet\Backup -Directory -Filter 'pre-v4-*' | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName) 'faucet.exe') -Destination D:\Faucet\Web\faucet.exe -Force
-Copy-Item -LiteralPath (Join-Path ((Get-ChildItem D:\Faucet\Backup -Directory -Filter 'pre-v4-*' | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName) 'Start.bat') -Destination D:\Faucet\Web\Start.bat -Force
-Copy-Item -LiteralPath (Join-Path ((Get-ChildItem D:\Faucet\Backup -Directory -Filter 'pre-v4-*' | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName) 'web.config') -Destination D:\Faucet\Web\web.config -Force
-Copy-Item -LiteralPath (Join-Path ((Get-ChildItem D:\Faucet\Backup -Directory -Filter 'pre-v4-*' | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName) 'faucet.yaml') -Destination D:\Faucet\Config\faucet.yaml -Force
+Copy-Item -LiteralPath (Join-Path ((Get-ChildItem D:\Faucet\Backup -Directory -Filter 'pre-v6-*' | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName) 'faucet.exe') -Destination D:\Faucet\Web\faucet.exe -Force
+Copy-Item -LiteralPath (Join-Path ((Get-ChildItem D:\Faucet\Backup -Directory -Filter 'pre-v6-*' | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName) 'Start.bat') -Destination D:\Faucet\Web\Start.bat -Force
+Copy-Item -LiteralPath (Join-Path ((Get-ChildItem D:\Faucet\Backup -Directory -Filter 'pre-v6-*' | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName) 'web.config') -Destination D:\Faucet\Web\web.config -Force
+Copy-Item -LiteralPath (Join-Path ((Get-ChildItem D:\Faucet\Backup -Directory -Filter 'pre-v6-*' | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName) 'faucet.yaml') -Destination D:\Faucet\Config\faucet.yaml -Force
 Import-Module WebAdministration; Start-WebAppPool -Name Faucet
 ```
 
