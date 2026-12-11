@@ -94,7 +94,10 @@ test('renders the Chinese locale across all authenticated pages', async ({ page 
     const path = url.pathname;
     if (path.endsWith('/setup')) return route.fulfill({ json: { needs_setup: false } });
     if (path.endsWith('/system/info')) return route.fulfill({ json: { version: 'test', drivers: ['sqlite'] } });
-    if (path.endsWith('/system/mcp')) return route.fulfill({ json: { server_name: 'Faucet', server_version: 'test', mcp_endpoint: 'http://localhost/mcp', transports: [], tools: [], resources: [], services: [] } });
+    if (path.endsWith('/system/mcp')) return route.fulfill({ json: { server_name: 'Faucet', server_version: 'test', mcp_endpoint: 'http://localhost/mcp', transports: [], tools: [
+      { name: 'faucet_search_schema', description: 'Search metadata by name.', read_only: true },
+      { name: 'faucet_describe_tables', description: 'Describe selected tables.', read_only: true },
+    ], resources: [], services: [] } });
     return route.fulfill({ json: { resource: [] } });
   });
 
@@ -114,6 +117,13 @@ test('renders the Chinese locale across all authenticated pages', async ({ page 
   for (const [url, heading] of pages) {
     await page.locator(`a[href="${url}"]`).first().click();
     await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible();
+    if (url === '/mcp-config') {
+      await expect(page.getByText('在 SQL Server 和 PostgreSQL 系统目录中搜索对象名称、字段名和注释，并按 API 密钥权限过滤结果。')).toBeVisible();
+      await expect(page.getByText('读取 1 至 20 张明确指定的数据表的字段、键、索引和注释；逐表检查访问权限。')).toBeVisible();
+      await page.getByLabel('语言').selectOption('en-US');
+      await expect(page.getByText('Search SQL Server and PostgreSQL catalog names, columns and comments. Results are filtered by API key permissions.')).toBeVisible();
+      await page.getByLabel('Language').selectOption('zh-CN');
+    }
     await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
     await page.screenshot({ path: path.resolve(process.cwd(), `../../Development/I18n/Screenshots/${url.slice(1)}-zh-CN.png`), fullPage: true });
   }

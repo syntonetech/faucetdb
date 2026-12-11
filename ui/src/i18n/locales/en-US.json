@@ -394,6 +394,10 @@
     "connectClientHelp": "Pick your AI tool and copy the setup.",
     "tools": "Tools",
     "toolsHelp": "What an agent can call. Each call is checked against the key's role.",
+    "toolDescriptions": {
+      "searchSchema": "Search SQL Server and PostgreSQL catalog names, columns and comments. Results are filtered by API key permissions.",
+      "describeTables": "Read columns, keys, indexes and comments for 1 to 20 explicitly named tables. Permissions are checked separately for each table."
+    },
     "read": "Read",
     "writesData": "Writes data",
     "databasesExposed": "Databases exposed",

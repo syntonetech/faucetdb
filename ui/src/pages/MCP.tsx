@@ -45,6 +45,11 @@ interface MCPInfo {
 
 const KEY_PLACEHOLDER = 'YOUR_API_KEY';
 
+const localizedToolDescriptions: Record<string, string> = {
+  faucet_search_schema: 'mcp.toolDescriptions.searchSchema',
+  faucet_describe_tables: 'mcp.toolDescriptions.describeTables',
+};
+
 /** True when a URL points at this machine, so cloud services can't reach it. */
 function isLocalUrl(url: string): boolean {
   try {
@@ -280,7 +285,7 @@ export function MCP() {
                   <li key={tool.name} class="flex flex-wrap items-start gap-x-3 gap-y-1 px-5 py-3">
                     <div class="min-w-0 flex-1 basis-56">
                       <p class="font-mono text-[13px] text-fg break-all">{tool.name}</p>
-                      <p class="text-sm text-fg-muted mt-0.5">{tool.description}</p>
+                      <p class="text-sm text-fg-muted mt-0.5">{localizedToolDescriptions[tool.name] ? t(localizedToolDescriptions[tool.name]) : tool.description}</p>
                     </div>
                     {tool.read_only ? <Tag>{t('mcp.read')}</Tag> : <Tag tone="warn">{t('mcp.writesData')}</Tag>}
                   </li>

@@ -394,6 +394,10 @@
     "connectClientHelp": "选择 AI 工具并复制相应配置。",
     "tools": "工具",
     "toolsHelp": "智能体可调用的工具，每次调用都会检查密钥角色权限。",
+    "toolDescriptions": {
+      "searchSchema": "在 SQL Server 和 PostgreSQL 系统目录中搜索对象名称、字段名和注释，并按 API 密钥权限过滤结果。",
+      "describeTables": "读取 1 至 20 张明确指定的数据表的字段、键、索引和注释；逐表检查访问权限。"
+    },
     "read": "只读",
     "writesData": "可写入",
     "databasesExposed": "已公开的数据库",
