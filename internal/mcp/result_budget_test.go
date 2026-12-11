@@ -78,3 +78,35 @@ func TestBoundedJSONKeepsValidEnvelopeAndWholeRows(t *testing.T) {
 		t.Fatal("expected complete-row pagination truncation")
 	}
 }
+
+func TestQueryPageStateContinuesAfterResponseBudgetTruncation(t *testing.T) {
+	result := map[string]interface{}{}
+	addQueryPageState(result, 40, 7, true)
+	if result["has_more"] != true || result["next_offset"] != 47 {
+		t.Fatalf("unexpected continuation state: %#v", result)
+	}
+}
+
+func TestBoundedJSONRecalculatesNextOffsetWhenDroppingRows(t *testing.T) {
+	rows := make([]map[string]interface{}, 80)
+	for i := range rows {
+		rows[i] = map[string]interface{}{"value": strings.Repeat("中", 6000), "id": i}
+	}
+	result, err := boundedJSON(map[string]interface{}{
+		"records": rows, "offset": 40, "next_offset": 120, "returned_rows": len(rows),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.IsError || len(result.Content) == 0 {
+		t.Fatalf("boundedJSON failed: %#v", result)
+	}
+	var decoded map[string]interface{}
+	if err := json.Unmarshal([]byte(result.Content[0].(mcp.TextContent).Text), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	returned := len(decoded["records"].([]interface{}))
+	if decoded["has_more"] != true || decoded["next_offset"] != float64(40+returned) {
+		t.Fatalf("stale continuation state after budget trim: %#v", decoded)
+	}
+}

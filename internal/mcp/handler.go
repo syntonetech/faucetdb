@@ -200,6 +200,11 @@ func boundedJSONValue(value interface{}) (*mcp.CallToolResult, error) {
 				data["returned_rows"] = len(items) - 1
 				data["count"] = len(items) - 1
 			}
+			if key == "records" || key == "objects" || key == "matches" {
+				if offset, ok := data["offset"].(float64); ok {
+					data["next_offset"] = int(offset) + len(items) - 1
+				}
+			}
 			data["truncated"] = true
 			data["truncation_reason"] = "response_byte_budget"
 			data["has_more"] = true

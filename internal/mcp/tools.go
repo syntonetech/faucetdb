@@ -806,15 +806,17 @@ func (s *MCPServer) handleQuery(
 	if stats.Reason != "" {
 		result["truncation_reason"] = stats.Reason
 	}
-	if stats.Reason == "row_limit" {
-		result["has_more"] = true
-		result["next_offset"] = offset + len(records)
-	} else {
-		result["has_more"] = false
-	}
+	addQueryPageState(result, offset, len(records), stats.Truncated)
 	recordResultSummary(ctx, len(records), responseJSONSize(result), stats.Truncated, len(stats.OmittedFields) > 0 || len(stats.TruncatedFields) > 0)
 
 	return boundedJSON(result)
+}
+
+func addQueryPageState(result map[string]interface{}, offset, returnedRows int, more bool) {
+	result["has_more"] = more
+	if more {
+		result["next_offset"] = offset + returnedRows
+	}
 }
 
 // handleInsert inserts records into a table.
@@ -1204,7 +1206,9 @@ func (s *MCPServer) handleRawSQL(
 		result["truncation_reason"] = "row_limit"
 	}
 	recordResultSummary(ctx, len(records), responseJSONSize(result), truncated, len(stats.OmittedFields) > 0 || len(stats.TruncatedFields) > 0)
-	if truncated {
+	if stats.Reason == "response_byte_budget" {
+		result["message"] = "Results truncated by the response byte budget. Narrow the query or select fewer fields."
+	} else if truncated {
 		result["message"] = fmt.Sprintf(
 			"Results truncated at %d rows. Increase the 'limit' parameter or add a WHERE clause to narrow results.",
 			limit,
