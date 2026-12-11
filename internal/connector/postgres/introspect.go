@@ -61,6 +61,13 @@ type indexRow struct {
 	Included   bool    `db:"included"`
 }
 
+func normalizeIndexes(indexes []model.Index) []model.Index {
+	if indexes == nil {
+		return []model.Index{}
+	}
+	return indexes
+}
+
 // routineRow holds a stored procedure or function from information_schema.routines.
 type routineRow struct {
 	RoutineName string  `db:"routine_name"`
@@ -178,6 +185,7 @@ func (c *PostgresConnector) IntrospectSchema(ctx context.Context) (*model.Schema
 		if ts.ForeignKeys == nil {
 			ts.ForeignKeys = []model.ForeignKey{}
 		}
+		ts.Indexes = normalizeIndexes(ts.Indexes)
 
 		switch t.TableType {
 		case "VIEW":
@@ -316,6 +324,7 @@ func (c *PostgresConnector) IntrospectTable(ctx context.Context, tableName strin
 	if err != nil {
 		return nil, fmt.Errorf("introspect indexes for %q: %w", tableName, err)
 	}
+	indexes = normalizeIndexes(indexes)
 
 	// Build columns with pk/auto-increment info
 	modelColumns := make([]model.Column, 0, len(columns))

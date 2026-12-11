@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json"
 	"io"
 	"sync"
 	"testing"
@@ -68,5 +69,19 @@ func TestPostgresExactTransportTypes(t *testing.T) {
 	}
 	if _, jsonType := mapPostgresType("timestamptz", "timestamp with time zone"); jsonType != "string(date-time)" {
 		t.Fatalf("timestamptz mapped to %s", jsonType)
+	}
+}
+
+func TestPostgresEmptyIndexesSerializeAsArray(t *testing.T) {
+	indexes := normalizeIndexes(nil)
+	if indexes == nil {
+		t.Fatal("completed index scan must return an empty slice, not nil")
+	}
+	encoded, err := json.Marshal(indexes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(encoded) != "[]" {
+		t.Fatalf("empty indexes serialized as %s, want []", encoded)
 	}
 }
