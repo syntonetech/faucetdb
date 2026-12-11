@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -37,18 +38,43 @@ func (s *MCPServer) registerTools(srv *server.MCPServer) {
 	srv.AddTool(
 		mcp.NewTool("faucet_list_tables",
 			mcp.WithDescription(
-				"List all tables in a database service, including approximate row counts "+
-					"and column summaries. Use this to explore what data is available before "+
-					"querying specific tables. Requires GET permission on _table.",
+				"List a bounded page of database objects (default 100, max 500), ordered by schema and name. "+
+					"Supports schema, search, object_type, offset and optional include_columns. The default response "+
+					"does not expand columns. Results and totals include only objects permitted by the current API key.",
 			),
 			mcp.WithToolAnnotation(readOnlyAnnotation()),
 			mcp.WithString("service",
 				mcp.Required(),
 				mcp.Description("Name of the database service to list tables for"),
 			),
+			mcp.WithString("schema", mcp.Description("Optional schema filter; defaults to the connector's configured schema")),
+			mcp.WithString("search", mcp.Description("Optional case-insensitive substring in object names")),
+			mcp.WithString("object_type", mcp.Description("Optional object type: table or view")),
+			mcp.WithNumber("limit", mcp.Description("Page size (default 100, max 500)")),
+			mcp.WithNumber("offset", mcp.Description("Number of authorized objects to skip")),
+			mcp.WithBoolean("include_columns", mcp.Description("Include column summaries only for the returned page; default false")),
 		),
 		s.auditToolHandler("faucet_list_tables", s.handleListTables),
 	)
+
+	srv.AddTool(mcp.NewTool("faucet_search_schema",
+		mcp.WithDescription("Search table/view names, column names, and comments in native database catalogs only; never scans business rows. SQL Server and PostgreSQL are supported. Results are filtered by this API key's schema permissions before pagination."),
+		mcp.WithToolAnnotation(readOnlyAnnotation()),
+		mcp.WithString("service", mcp.Required(), mcp.Description("Database service name")),
+		mcp.WithString("search", mcp.Required(), mcp.Description("Non-empty case-insensitive substring")),
+		mcp.WithString("schema", mcp.Description("Optional schema filter; defaults to the configured schema")),
+		mcp.WithString("object_type", mcp.Description("Optional table, view, or materialized_view filter")),
+		mcp.WithNumber("limit", mcp.Description("Page size (default 100, max 500)")),
+		mcp.WithNumber("offset", mcp.Description("Authorized results to skip"))),
+		s.auditToolHandler("faucet_search_schema", s.handleSearchSchema))
+
+	srv.AddTool(mcp.NewTool("faucet_describe_tables",
+		mcp.WithDescription("Describe up to 20 explicitly named tables/views (default max 5). Each name is independently checked against _schema/{table}; inaccessible and missing names share the same status."),
+		mcp.WithToolAnnotation(readOnlyAnnotation()),
+		mcp.WithString("service", mcp.Required(), mcp.Description("Database service name")),
+		mcp.WithArray("tables", mcp.Required(), mcp.Description("Explicit table/view names; 1-20 items"), mcp.WithStringItems()),
+		mcp.WithArray("include", mcp.Description("Optional sections: columns, primary_key, foreign_keys, indexes; defaults to all"), mcp.WithStringItems())),
+		s.auditToolHandler("faucet_describe_tables", s.handleDescribeTables))
 
 	srv.AddTool(
 		mcp.NewTool("faucet_describe_table",
@@ -67,6 +93,7 @@ func (s *MCPServer) registerTools(srv *server.MCPServer) {
 				mcp.Required(),
 				mcp.Description("Name of the table to describe"),
 			),
+			mcp.WithArray("include", mcp.Description("Optional sections: columns, primary_key, foreign_keys, indexes, comments, defaults; defaults to all"), mcp.WithStringItems()),
 		),
 		s.auditToolHandler("faucet_describe_table", s.handleDescribeTable),
 	)
@@ -308,58 +335,221 @@ func (s *MCPServer) handleListTables(
 		return toolError("%s", s.serviceUnavailable(ctx, serviceName))
 	}
 
+	objects, err := listCatalogObjects(ctx, conn, optionalString(request, "schema"), optionalString(request, "search"), optionalString(request, "object_type"))
+	if err != nil {
+		return toolError("Failed to list database catalog: %v", err)
+	}
+	allowed, err := filterCatalogPermissions(ctx, s, serviceName, "_table/", objects)
+	if err != nil {
+		return toolError("Authorization check failed")
+	}
+	limit := clamp(optionalInt(request, "limit", 100), 1, 500)
+	offset := max(0, optionalInt(request, "offset", 0))
+	start, end, total := pageWindow(len(allowed), limit, offset)
+	page := allowed[start:end]
+	type item struct {
+		Schema  string         `json:"schema"`
+		Name    string         `json:"name"`
+		Type    string         `json:"type"`
+		Columns []model.Column `json:"columns,omitempty"`
+	}
+	items := make([]item, 0, len(page))
+	include := optionalBool(request, "include_columns", false)
+	for _, o := range page {
+		it := item{Schema: o.Schema, Name: o.Name, Type: o.Type}
+		if include {
+			if t, e := conn.IntrospectTable(ctx, o.Name); e == nil {
+				it.Columns = t.Columns
+			}
+		}
+		items = append(items, it)
+	}
+	result := map[string]interface{}{"objects": items, "total": total, "limit": limit, "offset": start, "has_more": end < total}
+	if end < total {
+		result["next_offset"] = end
+	}
+	return boundedJSON(result)
+}
+
+func listCatalogObjects(ctx context.Context, conn connector.Connector, schemaName, search, objectType string) ([]connector.CatalogObject, error) {
+	if reader, ok := conn.(connector.SchemaCatalog); ok {
+		return reader.ListCatalog(ctx, schemaName, search, objectType)
+	}
 	schema, err := conn.IntrospectSchema(ctx)
 	if err != nil {
-		return toolError("Failed to introspect schema for %q: %v", serviceName, err)
+		return nil, err
 	}
-
-	type columnSummary struct {
-		Name string `json:"name"`
-		Type string `json:"type"`
-		PK   bool   `json:"pk,omitempty"`
-	}
-
-	type tableInfo struct {
-		Name     string          `json:"name"`
-		Type     string          `json:"type"`
-		RowCount *int64          `json:"row_count,omitempty"`
-		Columns  []columnSummary `json:"columns"`
-	}
-
-	tables := make([]tableInfo, 0, len(schema.Tables)+len(schema.Views))
+	out := make([]connector.CatalogObject, 0, len(schema.Tables)+len(schema.Views))
 	for _, t := range schema.Tables {
-		cols := make([]columnSummary, len(t.Columns))
-		for i, c := range t.Columns {
-			cols[i] = columnSummary{
-				Name: c.Name,
-				Type: c.Type,
-				PK:   c.IsPrimaryKey,
-			}
+		if (schemaName == "" || schemaName == t.Schema) && (search == "" || strings.Contains(strings.ToLower(t.Name), strings.ToLower(search))) && (objectType == "" || strings.EqualFold(objectType, "table")) {
+			out = append(out, connector.CatalogObject{Schema: t.Schema, Name: t.Name, Type: "table"})
 		}
-		tables = append(tables, tableInfo{
-			Name:     t.Name,
-			Type:     "table",
-			RowCount: t.RowCount,
-			Columns:  cols,
-		})
 	}
-	for _, v := range schema.Views {
-		cols := make([]columnSummary, len(v.Columns))
-		for i, c := range v.Columns {
-			cols[i] = columnSummary{
-				Name: c.Name,
-				Type: c.Type,
-			}
+	for _, t := range schema.Views {
+		if (schemaName == "" || schemaName == t.Schema) && (search == "" || strings.Contains(strings.ToLower(t.Name), strings.ToLower(search))) && (objectType == "" || strings.EqualFold(objectType, "view")) {
+			out = append(out, connector.CatalogObject{Schema: t.Schema, Name: t.Name, Type: "view"})
 		}
-		tables = append(tables, tableInfo{
-			Name:     v.Name,
-			Type:     "view",
-			RowCount: v.RowCount,
-			Columns:  cols,
-		})
 	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Schema == out[j].Schema {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].Schema < out[j].Schema
+	})
+	return out, nil
+}
 
-	return successJSON(tables)
+func filterCatalogPermissions(ctx context.Context, s *MCPServer, service, prefix string, objects []connector.CatalogObject) ([]connector.CatalogObject, error) {
+	p := rbac.PrincipalFromContext(ctx)
+	if p == nil {
+		return nil, rbac.ErrForbidden
+	}
+	if p.IsAdmin {
+		recordObjectFilterSummary(ctx, len(objects), 0)
+		return objects, nil
+	}
+	role, err := s.enforcer.Role(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]connector.CatalogObject, 0, len(objects))
+	componentPrefix := strings.TrimSuffix(prefix, "/")
+	for _, o := range objects {
+		if rbac.Allowed(role.Access, service, rbac.NormalizeComponent(componentPrefix+"/"+o.Name), model.VerbGet) {
+			out = append(out, o)
+		}
+	}
+	recordObjectFilterSummary(ctx, len(out), len(objects)-len(out))
+	return out, nil
+}
+
+func (s *MCPServer) handleSearchSchema(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	service, err := requireString(request, "service")
+	if err != nil {
+		return toolError("%v.%s", err, s.serviceHint(ctx))
+	}
+	term, err := requireString(request, "search")
+	if err != nil || strings.TrimSpace(term) == "" {
+		return toolError("A non-empty search term is required")
+	}
+	if denied := s.authorize(ctx, service, "_schema", model.VerbGet); denied != nil {
+		return denied, nil
+	}
+	conn, err := s.registry.Get(service)
+	if err != nil {
+		return toolError("%s", s.serviceUnavailable(ctx, service))
+	}
+	reader, ok := conn.(connector.SchemaCatalog)
+	if !ok {
+		return toolError("Schema search is not supported by the %s connector; use faucet_list_tables and faucet_describe_table", conn.DriverName())
+	}
+	matches, err := reader.SearchCatalog(ctx, optionalString(request, "schema"), term, optionalString(request, "object_type"))
+	if err != nil {
+		return toolError("Failed to search schema metadata: %v", err)
+	}
+	objects := make([]connector.CatalogObject, len(matches))
+	for i, m := range matches {
+		objects[i] = m.CatalogObject
+	}
+	allowed, err := filterCatalogPermissions(ctx, s, service, "_schema/", objects)
+	if err != nil {
+		return toolError("Authorization check failed")
+	}
+	key := func(o connector.CatalogObject) string { return o.Schema + "\x00" + o.Name }
+	allow := make(map[string]bool, len(allowed))
+	for _, o := range allowed {
+		allow[key(o)] = true
+	}
+	filtered := make([]connector.SchemaMatch, 0)
+	for _, m := range matches {
+		if allow[key(m.CatalogObject)] {
+			filtered = append(filtered, m)
+		}
+	}
+	limit := clamp(optionalInt(request, "limit", 100), 1, 500)
+	offset := max(0, optionalInt(request, "offset", 0))
+	start, end, total := pageWindow(len(filtered), limit, offset)
+	page := filtered[start:end]
+	result := map[string]interface{}{"matches": page, "total": total, "limit": limit, "offset": start, "has_more": end < total}
+	if end < total {
+		result["next_offset"] = end
+	}
+	return boundedJSON(result)
+}
+
+func pageWindow(total, limit, offset int) (int, int, int) {
+	if total < 0 {
+		total = 0
+	}
+	if limit < 1 {
+		limit = 1
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > total {
+		offset = total
+	}
+	end := min(offset+limit, total)
+	return offset, end, total
+}
+
+func (s *MCPServer) handleDescribeTables(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	service, err := requireString(request, "service")
+	if err != nil {
+		return toolError("%v.%s", err, s.serviceHint(ctx))
+	}
+	names := optionalStringSlice(request, "tables")
+	if len(names) == 0 || len(names) > 20 {
+		return toolError("Provide between 1 and 20 explicit table names")
+	}
+	include := optionalStringSlice(request, "include")
+	if len(include) > 0 {
+		probe := &model.TableSchema{}
+		if err := filterSchemaSections(probe, include); err != nil {
+			return toolError("%v", err)
+		}
+	}
+	type item struct {
+		Name   string             `json:"table"`
+		Status string             `json:"status"`
+		Schema *model.TableSchema `json:"schema,omitempty"`
+	}
+	items := make([]item, len(names))
+	permitted := make([]bool, len(names))
+	hasPermitted := false
+	for i, name := range names {
+		items[i] = item{Name: name, Status: "not_found_or_forbidden"}
+		if query.ValidateIdentifier(name) != nil {
+			continue
+		}
+		if denied := s.authorize(ctx, service, "_schema/"+name, model.VerbGet); denied != nil {
+			continue
+		}
+		permitted[i] = true
+		hasPermitted = true
+	}
+	if !hasPermitted {
+		return boundedJSON(map[string]interface{}{"tables": items, "returned": len(items)})
+	}
+	conn, err := s.registry.Get(service)
+	if err != nil {
+		return toolError("%s", s.serviceUnavailable(ctx, service))
+	}
+	for i, name := range names {
+		if !permitted[i] {
+			continue
+		}
+		table, e := conn.IntrospectTable(ctx, name)
+		if e != nil {
+			continue
+		}
+		if err := filterSchemaSections(table, include); err != nil {
+			continue
+		}
+		items[i] = item{Name: name, Status: "ok", Schema: table}
+	}
+	return boundedJSON(map[string]interface{}{"tables": items, "returned": len(items)})
 }
 
 // handleDescribeTable returns detailed schema for a specific table.
@@ -391,13 +581,53 @@ func (s *MCPServer) handleDescribeTable(
 
 	table, err := conn.IntrospectTable(ctx, tableName)
 	if err != nil {
-		// Provide available table names to help the LLM self-correct.
-		names, _ := conn.GetTableNames(ctx)
-		return toolError("Table %q not found in service %q: %v\n\nAvailable tables: %v",
-			tableName, serviceName, err, names)
+		return toolError("Table is unavailable or not found")
 	}
 
-	return successJSON(table)
+	sections := optionalStringSlice(request, "include")
+	if err := filterSchemaSections(table, sections); err != nil {
+		return toolError("%v", err)
+	}
+	return boundedJSONValue(table)
+}
+
+func filterSchemaSections(table *model.TableSchema, sections []string) error {
+	if len(sections) == 0 {
+		return nil
+	}
+	valid := map[string]bool{"columns": true, "primary_key": true, "foreign_keys": true, "indexes": true, "comments": true, "defaults": true}
+	keep := map[string]bool{}
+	for _, v := range sections {
+		if !valid[v] {
+			return fmt.Errorf("unsupported schema section %q", v)
+		}
+		keep[v] = true
+	}
+	if !keep["columns"] {
+		table.Columns = nil
+	} else {
+		for i := range table.Columns {
+			if !keep["comments"] {
+				table.Columns[i].Comment = ""
+			}
+			if !keep["defaults"] {
+				table.Columns[i].Default = nil
+			}
+		}
+	}
+	if !keep["comments"] {
+		table.Comment = ""
+	}
+	if !keep["primary_key"] {
+		table.PrimaryKey = nil
+	}
+	if !keep["foreign_keys"] {
+		table.ForeignKeys = nil
+	}
+	if !keep["indexes"] {
+		table.Indexes = nil
+	}
+	return nil
 }
 
 // handleQuery queries records from a table.
@@ -439,6 +669,7 @@ func (s *MCPServer) handleQuery(
 
 	// Parse the projection (plain columns and/or aggregates).
 	var projection []query.SelectItem
+	var defaultFields []string
 	if len(fields) > 0 {
 		projection, err = query.ParseProjection(strings.Join(fields, ","))
 		if err != nil {
@@ -450,6 +681,19 @@ func (s *MCPServer) handleQuery(
 				}
 			}
 			return toolError("Invalid fields: %v\n\nAvailable columns: %v", err, colNames)
+		}
+	} else {
+		meta, metaErr := conn.IntrospectTable(ctx, tableName)
+		if metaErr != nil {
+			return toolError("Unable to safely determine the table projection")
+		}
+		for _, col := range meta.Columns {
+			if !isBinaryDBType(strings.ToLower(col.Type)) {
+				defaultFields = append(defaultFields, col.Name)
+			}
+		}
+		if len(defaultFields) == 0 {
+			return toolError("The table has no non-binary columns available for the default projection; specify fields explicitly")
 		}
 	}
 
@@ -503,19 +747,19 @@ func (s *MCPServer) handleQuery(
 	// Build and execute the query.
 	selectReq := connector.SelectRequest{
 		Table:      tableName,
+		Fields:     defaultFields,
 		Projection: projection,
 		Filter:     filterSQL,
 		FilterArgs: filterParams,
 		Order:      orderSQL,
 		GroupBy:    groupBy,
-		Limit:      limit,
+		Limit:      limit + 1,
 		Offset:     offset,
 	}
 
 	sqlStr, args, err := conn.BuildSelect(ctx, selectReq)
 	if err != nil {
-		names, _ := conn.GetTableNames(ctx)
-		return toolError("Failed to build query: %v\n\nAvailable tables: %v", err, names)
+		return toolError("Failed to build query: %v", err)
 	}
 
 	db := conn.DB()
@@ -526,12 +770,22 @@ func (s *MCPServer) handleQuery(
 	defer rows.Close()
 
 	records := make([]map[string]interface{}, 0)
+	stats := queryResultStats{}
 	for rows.Next() {
-		row := make(map[string]interface{})
-		if err := rows.MapScan(row); err != nil {
-			return toolError("Failed to scan row: %v", err)
+		if len(records) >= limit {
+			stats.Truncated = true
+			stats.Reason = "row_limit"
+			break
 		}
-		cleanMapValues(row)
+		row, omitted, truncated, e := scanMCPRow(rows)
+		if e != nil {
+			return toolError("Failed to scan row: %v", e)
+		}
+		stats.OmittedFields = append(stats.OmittedFields, omitted...)
+		stats.TruncatedFields = append(stats.TruncatedFields, truncated...)
+		if !appendBudgetedRow(records, row, &stats) {
+			break
+		}
 		records = append(records, row)
 	}
 	if err := rows.Err(); err != nil {
@@ -539,13 +793,28 @@ func (s *MCPServer) handleQuery(
 	}
 
 	result := map[string]interface{}{
-		"records": records,
-		"count":   len(records),
-		"limit":   limit,
-		"offset":  offset,
+		"records":          records,
+		"count":            len(records),
+		"returned_rows":    len(records),
+		"limit":            limit,
+		"offset":           offset,
+		"truncated":        stats.Truncated,
+		"omitted_fields":   uniqueStrings(stats.OmittedFields),
+		"truncated_fields": uniqueStrings(stats.TruncatedFields),
+		"returned_bytes":   stats.Bytes,
 	}
+	if stats.Reason != "" {
+		result["truncation_reason"] = stats.Reason
+	}
+	if stats.Reason == "row_limit" {
+		result["has_more"] = true
+		result["next_offset"] = offset + len(records)
+	} else {
+		result["has_more"] = false
+	}
+	recordResultSummary(ctx, len(records), responseJSONSize(result), stats.Truncated, len(stats.OmittedFields) > 0 || len(stats.TruncatedFields) > 0)
 
-	return successJSON(result)
+	return boundedJSON(result)
 }
 
 // handleInsert inserts records into a table.
@@ -896,16 +1165,21 @@ func (s *MCPServer) handleRawSQL(
 	defer rows.Close()
 
 	records := make([]map[string]interface{}, 0)
+	stats := queryResultStats{}
 	rowCount := 0
 	for rows.Next() {
 		if rowCount >= limit {
 			break
 		}
-		row := make(map[string]interface{})
-		if err := rows.MapScan(row); err != nil {
-			return toolError("Failed to scan row: %v", err)
+		row, omitted, truncated, e := scanMCPRow(rows)
+		if e != nil {
+			return toolError("Failed to scan row: %v", e)
 		}
-		cleanMapValues(row)
+		stats.OmittedFields = append(stats.OmittedFields, omitted...)
+		stats.TruncatedFields = append(stats.TruncatedFields, truncated...)
+		if !appendBudgetedRow(records, row, &stats) {
+			break
+		}
 		records = append(records, row)
 		rowCount++
 	}
@@ -913,13 +1187,23 @@ func (s *MCPServer) handleRawSQL(
 		return toolError("Row iteration error: %v", err)
 	}
 
-	truncated := rowCount >= limit
+	truncated := rowCount >= limit || stats.Truncated
 
 	result := map[string]interface{}{
-		"records":   records,
-		"count":     len(records),
-		"truncated": truncated,
+		"records":          records,
+		"count":            len(records),
+		"returned_rows":    len(records),
+		"truncated":        truncated,
+		"omitted_fields":   uniqueStrings(stats.OmittedFields),
+		"truncated_fields": uniqueStrings(stats.TruncatedFields),
+		"returned_bytes":   stats.Bytes,
 	}
+	if stats.Reason != "" {
+		result["truncation_reason"] = stats.Reason
+	} else if rowCount >= limit {
+		result["truncation_reason"] = "row_limit"
+	}
+	recordResultSummary(ctx, len(records), responseJSONSize(result), truncated, len(stats.OmittedFields) > 0 || len(stats.TruncatedFields) > 0)
 	if truncated {
 		result["message"] = fmt.Sprintf(
 			"Results truncated at %d rows. Increase the 'limit' parameter or add a WHERE clause to narrow results.",
@@ -927,7 +1211,7 @@ func (s *MCPServer) handleRawSQL(
 		)
 	}
 
-	return successJSON(result)
+	return boundedJSON(result)
 }
 
 // hasIdentityColumnInRecords checks if any record contains a column that is

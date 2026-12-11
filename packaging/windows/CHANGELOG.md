@@ -1,3 +1,22 @@
+# v0.1.15-syntone.6
+
+## Added and fixed
+
+- PostgreSQL nullable routine return metadata no longer breaks catalog reads. SQL Server and PostgreSQL now expose catalog-backed indexes and richer object and column metadata.
+- Decimal/Numeric and BigInt values use exact string JSON representations with native type and precision metadata. Local timestamp values no longer gain a UTC suffix.
+- Added bounded schema catalog pages, PostgreSQL/SQL Server schema search, and per-object-authorized batch table descriptions.
+- Added MCP response and field byte budgets, binary/large structured-field protection, truncation details, and result summary audit fields.
+- Updated `golang.org/x/net` to v0.64.0 to address the Go vulnerability scan finding.
+
+## Compatibility
+
+- REST routes, API Key authentication, the existing eight tool names, `faucet_raw_sql`, and `_sql ALL` permission semantics remain.
+- BigInt and Decimal/Numeric JSON values are strings. MCP schema Resource now returns a paged catalog envelope; clients that expected the former full schema must use `faucet_describe_table` or `faucet_describe_tables` for details.
+- No YAML key or database configuration change was introduced.
+
+## Validation
+
+Local Go, UI, Playwright, and Windows isolated smoke results are recorded in the `MetadataQueryQuality` delivery reports. Production deployment and field checks remain pending.
 # v0.1.15-syntone.5
 
 ## Added

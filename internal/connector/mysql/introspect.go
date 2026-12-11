@@ -46,9 +46,9 @@ type fkRow struct {
 
 // routineRow holds a stored procedure or function from information_schema.routines.
 type routineRow struct {
-	RoutineName string `db:"ROUTINE_NAME"`
-	RoutineType string `db:"ROUTINE_TYPE"`
-	DataType    string `db:"DATA_TYPE"`
+	RoutineName string  `db:"ROUTINE_NAME"`
+	RoutineType string  `db:"ROUTINE_TYPE"`
+	DataType    *string `db:"DATA_TYPE"`
 }
 
 // IntrospectSchema returns the full schema for the configured MySQL database,
@@ -168,8 +168,12 @@ func (c *MySQLConnector) IntrospectSchema(ctx context.Context) (*model.Schema, e
 
 	for _, r := range routines {
 		sp := model.StoredProcedure{
-			Name:       r.RoutineName,
-			ReturnType: r.DataType,
+			Name:             r.RoutineName,
+			ReturnTypeStatus: "null",
+		}
+		if r.DataType != nil {
+			sp.ReturnType = *r.DataType
+			sp.ReturnTypeStatus = "available"
 		}
 		switch strings.ToUpper(r.RoutineType) {
 		case "PROCEDURE":
@@ -294,12 +298,13 @@ func (c *MySQLConnector) IntrospectTable(ctx context.Context, tableName string) 
 	}
 
 	return &model.TableSchema{
-		Name:        tableName,
-		Type:        tableType,
-		Columns:     modelColumns,
-		PrimaryKey:  pkCols,
-		ForeignKeys: foreignKeys,
-		Indexes:     []model.Index{},
+		Name:          tableName,
+		Type:          tableType,
+		Columns:       modelColumns,
+		PrimaryKey:    pkCols,
+		ForeignKeys:   foreignKeys,
+		Indexes:       []model.Index{},
+		IndexesStatus: "unsupported",
 	}, nil
 }
 
@@ -327,8 +332,12 @@ func (c *MySQLConnector) GetStoredProcedures(ctx context.Context) ([]model.Store
 	result := make([]model.StoredProcedure, 0, len(routines))
 	for _, r := range routines {
 		sp := model.StoredProcedure{
-			Name:       r.RoutineName,
-			ReturnType: r.DataType,
+			Name:             r.RoutineName,
+			ReturnTypeStatus: "null",
+		}
+		if r.DataType != nil {
+			sp.ReturnType = *r.DataType
+			sp.ReturnTypeStatus = "available"
 		}
 		switch strings.ToUpper(r.RoutineType) {
 		case "PROCEDURE":

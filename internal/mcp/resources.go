@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -43,9 +45,9 @@ func (s *MCPServer) registerResources(srv *server.MCPServer) {
 			"faucet://schema/{service}",
 			"Database Schema",
 			mcp.WithTemplateDescription(
-				"Full schema introspection for a database service, "+
-					"including tables, columns, primary keys, foreign keys, and indexes. "+
-					"Requires GET permission on _schema.",
+				"A bounded page of schema catalog objects. Use faucet_describe_table or "+
+					"faucet_describe_tables for detailed columns, keys and indexes. "+
+					"Supports ?limit=100&offset=0&schema=...; pages are API-key permission filtered.",
 			),
 			mcp.WithTemplateMIMEType("application/json"),
 		),
@@ -110,10 +112,11 @@ func (s *MCPServer) handleSchemaResource(
 	request mcp.ReadResourceRequest,
 ) ([]mcp.ResourceContents, error) {
 
-	// Extract service name from URI: "faucet://schema/{service}"
+	// Extract service and page options from URI: "faucet://schema/{service}?limit=100&offset=0".
 	uri := request.Params.URI
-	serviceName := strings.TrimPrefix(uri, "faucet://schema/")
-	if serviceName == "" || serviceName == uri {
+	u, parseErr := url.Parse(uri)
+	serviceName := strings.TrimPrefix(u.Path, "/")
+	if parseErr != nil || u.Host != "schema" || serviceName == "" {
 		return nil, errors.New("invalid schema URI; expected faucet://schema/{service}")
 	}
 
@@ -128,21 +131,76 @@ func (s *MCPServer) handleSchemaResource(
 		return nil, errors.New(s.serviceUnavailable(ctx, serviceName))
 	}
 
-	schema, err := conn.IntrospectSchema(ctx)
+	schemaName := u.Query().Get("schema")
+	objects, err := listCatalogObjects(ctx, conn, schemaName, "", "")
 	if err != nil {
-		return nil, fmt.Errorf("failed to introspect schema for %q", serviceName)
+		return nil, fmt.Errorf("failed to list schema catalog for %q", serviceName)
 	}
-
-	b, err := json.MarshalIndent(schema, "", "  ")
+	allowed, err := filterCatalogPermissions(ctx, s, serviceName, "_schema/", objects)
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal schema: %w", err)
+		return nil, errors.New("authorization check failed")
 	}
+	limit := 100
+	offset := 0
+	if raw := u.Query().Get("limit"); raw != "" {
+		if n, e := strconv.Atoi(raw); e == nil {
+			limit = clamp(n, 1, 500)
+		}
+	}
+	if raw := u.Query().Get("offset"); raw != "" {
+		if n, e := strconv.Atoi(raw); e == nil && n > 0 {
+			offset = n
+		}
+	}
+	start, end, total := pageWindow(len(allowed), limit, offset)
+	type object struct {
+		Schema  string         `json:"schema"`
+		Name    string         `json:"name"`
+		Type    string         `json:"type"`
+		Columns []model.Column `json:"columns,omitempty"`
+	}
+	page := make([]object, 0, end-start)
+	includeColumns := u.Query().Get("include_columns") == "true"
+	for _, o := range allowed[start:end] {
+		item := object{Schema: o.Schema, Name: o.Name, Type: o.Type}
+		if includeColumns {
+			// Authorize before touching the object's metadata. The catalog page has
+			// already been filtered, but detailed reads use the same per-object gate
+			// as faucet_describe_table.
+			if s.authorize(ctx, serviceName, "_schema/"+o.Name, model.VerbGet) == nil {
+				if t, e := conn.IntrospectTable(ctx, o.Name); e == nil {
+					item.Columns = t.Columns
+				}
+			}
+		}
+		page = append(page, item)
+	}
+	result := map[string]interface{}{"objects": page, "total": total, "limit": limit, "offset": start, "has_more": end < total}
+	if end < total {
+		result["next_offset"] = end
+	}
+	toolResult, err := boundedJSON(result)
+	if err != nil {
+		return nil, err
+	}
+	if toolResult.IsError || len(toolResult.Content) == 0 {
+		return nil, errors.New("schema page exceeds the configured response budget")
+	}
+	tc, ok := toolResult.Content[0].(mcp.TextContent)
+	if !ok {
+		return nil, fmt.Errorf("unexpected schema page encoding")
+	}
+	if len(tc.Text) > mcpToolPayloadBudgetBytes {
+		return nil, errors.New("schema page exceeds the configured response budget")
+	}
+	text := tc.Text
+	recordResultSummary(ctx, len(page), len(text), false, false)
 
 	return []mcp.ResourceContents{
 		mcp.TextResourceContents{
 			URI:      uri,
 			MIMEType: "application/json",
-			Text:     string(b),
+			Text:     text,
 		},
 	}, nil
 }

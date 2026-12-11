@@ -92,6 +92,27 @@ type DatabaseDiscoverer interface {
 	DiscoverDatabases(context.Context) ([]DatabaseInfo, error)
 }
 
+// CatalogObject is a lightweight catalog entry used by bounded metadata tools.
+type CatalogObject struct {
+	Schema string `json:"schema"`
+	Name   string `json:"name"`
+	Type   string `json:"type"`
+}
+
+// SchemaMatch is a metadata-only search result; it never contains business rows.
+type SchemaMatch struct {
+	CatalogObject
+	MatchedColumn string `json:"matched_column,omitempty"`
+	MatchReason   string `json:"match_reason"`
+	Comment       string `json:"comment,omitempty"`
+}
+
+// SchemaCatalog is optionally implemented by connectors with native paged catalogs.
+type SchemaCatalog interface {
+	ListCatalog(context.Context, string, string, string) ([]CatalogObject, error)
+	SearchCatalog(context.Context, string, string, string) ([]SchemaMatch, error)
+}
+
 // Connector is the interface that all database connectors must implement.
 type Connector interface {
 	// Connection management

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/faucetdb/faucet/internal/connector"
 	"github.com/faucetdb/faucet/internal/model"
 )
 
@@ -16,6 +17,10 @@ type columnRow struct {
 	IsNullable string  `db:"IS_NULLABLE"`
 	Default    *string `db:"COLUMN_DEFAULT"`
 	MaxLength  *int64  `db:"CHARACTER_MAXIMUM_LENGTH"`
+	Precision  *int64  `db:"NUMERIC_PRECISION"`
+	Scale      *int64  `db:"NUMERIC_SCALE"`
+	Generated  bool    `db:"IS_GENERATED"`
+	Comment    string  `db:"COLUMN_COMMENT"`
 	Position   int     `db:"ORDINAL_POSITION"`
 }
 
@@ -29,6 +34,7 @@ type identityRow struct {
 type tableRow struct {
 	TableName string `db:"TABLE_NAME"`
 	TableType string `db:"TABLE_TYPE"`
+	Comment   string `db:"table_comment"`
 }
 
 // pkRow holds a primary key column mapping.
@@ -39,12 +45,26 @@ type pkRow struct {
 
 // fkRow holds a foreign key relationship.
 type fkRow struct {
+	Name             string `db:"CONSTRAINT_NAME"`
+	Position         int    `db:"POSITION"`
 	TableName        string `db:"TABLE_NAME"`
 	ColumnName       string `db:"COLUMN_NAME"`
 	ReferencedTable  string `db:"REFERENCED_TABLE_NAME"`
 	ReferencedColumn string `db:"REFERENCED_COLUMN_NAME"`
 	DeleteRule       string `db:"DELETE_RULE"`
 	UpdateRule       string `db:"UPDATE_RULE"`
+}
+
+type indexRow struct {
+	TableName string  `db:"table_name"`
+	Name      string  `db:"index_name"`
+	Column    *string `db:"column_name"`
+	Unique    bool    `db:"is_unique"`
+	Primary   bool    `db:"is_primary"`
+	Included  bool    `db:"is_included_column"`
+	Ordinal   int     `db:"key_ordinal"`
+	Filter    *string `db:"filter_definition"`
+	Method    string  `db:"type_desc"`
 }
 
 // routineRow holds a stored procedure or function from information_schema.routines.
@@ -92,6 +112,10 @@ func (c *MSSQLConnector) IntrospectSchema(ctx context.Context) (*model.Schema, e
 	if err != nil {
 		return nil, fmt.Errorf("introspect foreign keys: %w", err)
 	}
+	indexesByTable, err := c.fetchIndexMap(ctx, "")
+	if err != nil {
+		return nil, fmt.Errorf("introspect indexes: %w", err)
+	}
 
 	// Build primary key lookup: table_name -> set of pk column names
 	pkMap := make(map[string]map[string]bool)
@@ -106,7 +130,8 @@ func (c *MSSQLConnector) IntrospectSchema(ctx context.Context) (*model.Schema, e
 	fkMap := make(map[string][]model.ForeignKey)
 	for _, fk := range fks {
 		fkMap[fk.TableName] = append(fkMap[fk.TableName], model.ForeignKey{
-			Name:             fmt.Sprintf("fk_%s_%s", fk.TableName, fk.ColumnName),
+			Name:             fk.Name,
+			Position:         fk.Position,
 			ColumnName:       fk.ColumnName,
 			ReferencedTable:  fk.ReferencedTable,
 			ReferencedColumn: fk.ReferencedColumn,
@@ -114,7 +139,6 @@ func (c *MSSQLConnector) IntrospectSchema(ctx context.Context) (*model.Schema, e
 			OnUpdate:         fk.UpdateRule,
 		})
 	}
-
 	// Build column lookup: table_name -> []Column
 	colMap := make(map[string][]model.Column)
 	for _, col := range columns {
@@ -134,6 +158,10 @@ func (c *MSSQLConnector) IntrospectSchema(ctx context.Context) (*model.Schema, e
 			MaxLength:       col.MaxLength,
 			IsPrimaryKey:    isPK,
 			IsAutoIncrement: isAuto,
+			Precision:       col.Precision,
+			Scale:           col.Scale,
+			Generated:       col.Generated,
+			Comment:         col.Comment,
 		})
 	}
 
@@ -148,10 +176,14 @@ func (c *MSSQLConnector) IntrospectSchema(ctx context.Context) (*model.Schema, e
 
 	for _, t := range tables {
 		ts := model.TableSchema{
-			Name:        t.TableName,
-			Columns:     colMap[t.TableName],
-			PrimaryKey:  pkColMap[t.TableName],
-			ForeignKeys: fkMap[t.TableName],
+			Schema:        c.schemaName,
+			Name:          t.TableName,
+			Comment:       t.Comment,
+			Indexes:       indexesByTable[t.TableName],
+			IndexesStatus: "complete",
+			Columns:       colMap[t.TableName],
+			PrimaryKey:    pkColMap[t.TableName],
+			ForeignKeys:   fkMap[t.TableName],
 		}
 
 		if ts.Columns == nil {
@@ -162,6 +194,9 @@ func (c *MSSQLConnector) IntrospectSchema(ctx context.Context) (*model.Schema, e
 		}
 		if ts.ForeignKeys == nil {
 			ts.ForeignKeys = []model.ForeignKey{}
+		}
+		if ts.Indexes == nil {
+			ts.Indexes = []model.Index{}
 		}
 
 		switch t.TableType {
@@ -182,12 +217,15 @@ func (c *MSSQLConnector) IntrospectSchema(ctx context.Context) (*model.Schema, e
 
 	for _, r := range routines {
 		returnType := ""
+		returnTypeStatus := "null"
 		if r.DataType != nil {
 			returnType = *r.DataType
+			returnTypeStatus = "available"
 		}
 		sp := model.StoredProcedure{
-			Name:       r.RoutineName,
-			ReturnType: returnType,
+			Name:             r.RoutineName,
+			ReturnType:       returnType,
+			ReturnTypeStatus: returnTypeStatus,
 		}
 		switch strings.ToUpper(r.RoutineType) {
 		case "PROCEDURE":
@@ -219,8 +257,11 @@ func (c *MSSQLConnector) IntrospectSchema(ctx context.Context) (*model.Schema, e
 // IntrospectTable returns the schema for a single table or view.
 func (c *MSSQLConnector) IntrospectTable(ctx context.Context, tableName string) (*model.TableSchema, error) {
 	// Verify the table exists and get its type
-	const tableQuery = `SELECT TABLE_NAME, TABLE_TYPE FROM INFORMATION_SCHEMA.TABLES
-		WHERE TABLE_SCHEMA = @p1 AND TABLE_NAME = @p2`
+	const tableQuery = `SELECT tb.TABLE_NAME,tb.TABLE_TYPE,COALESCE(CONVERT(nvarchar(max),ep.value),'') AS table_comment
+		FROM INFORMATION_SCHEMA.TABLES tb JOIN sys.schemas s ON s.name=tb.TABLE_SCHEMA
+		JOIN sys.objects o ON o.schema_id=s.schema_id AND o.name=tb.TABLE_NAME
+		LEFT JOIN sys.extended_properties ep ON ep.major_id=o.object_id AND ep.minor_id=0 AND ep.name='MS_Description'
+		WHERE tb.TABLE_SCHEMA=@p1 AND tb.TABLE_NAME=@p2`
 
 	var t tableRow
 	if err := c.db.GetContext(ctx, &t, tableQuery, c.schemaName, tableName); err != nil {
@@ -274,6 +315,8 @@ func (c *MSSQLConnector) IntrospectTable(ctx context.Context, tableName string) 
 
 	// Fetch foreign keys for this table
 	const fkQuery = `SELECT
+			fk.name AS CONSTRAINT_NAME,
+			fkc.constraint_column_id AS POSITION,
 			fk_tab.name AS TABLE_NAME,
 			fk_col.name AS COLUMN_NAME,
 			pk_tab.name AS REFERENCED_TABLE_NAME,
@@ -287,7 +330,8 @@ func (c *MSSQLConnector) IntrospectTable(ctx context.Context, tableName string) 
 		JOIN sys.tables pk_tab ON fkc.referenced_object_id = pk_tab.object_id
 		JOIN sys.columns pk_col ON fkc.referenced_object_id = pk_col.object_id AND fkc.referenced_column_id = pk_col.column_id
 		JOIN sys.schemas s ON fk_tab.schema_id = s.schema_id
-		WHERE s.name = @p1 AND fk_tab.name = @p2`
+		WHERE s.name = @p1 AND fk_tab.name = @p2
+		ORDER BY fk.name, fkc.constraint_column_id`
 
 	var fks []fkRow
 	if err := c.db.SelectContext(ctx, &fks, fkQuery, c.schemaName, tableName); err != nil {
@@ -297,13 +341,18 @@ func (c *MSSQLConnector) IntrospectTable(ctx context.Context, tableName string) 
 	foreignKeys := make([]model.ForeignKey, 0, len(fks))
 	for _, fk := range fks {
 		foreignKeys = append(foreignKeys, model.ForeignKey{
-			Name:             fmt.Sprintf("fk_%s_%s", fk.TableName, fk.ColumnName),
+			Name:             fk.Name,
+			Position:         fk.Position,
 			ColumnName:       fk.ColumnName,
 			ReferencedTable:  fk.ReferencedTable,
 			ReferencedColumn: fk.ReferencedColumn,
 			OnDelete:         fk.DeleteRule,
 			OnUpdate:         fk.UpdateRule,
 		})
+	}
+	indexes, err := c.fetchIndexes(ctx, tableName)
+	if err != nil {
+		return nil, fmt.Errorf("introspect indexes for %q: %w", tableName, err)
 	}
 
 	// Build columns with pk/auto-increment info
@@ -324,6 +373,10 @@ func (c *MSSQLConnector) IntrospectTable(ctx context.Context, tableName string) 
 			MaxLength:       col.MaxLength,
 			IsPrimaryKey:    isPK,
 			IsAutoIncrement: isAuto,
+			Precision:       col.Precision,
+			Scale:           col.Scale,
+			Generated:       col.Generated,
+			Comment:         col.Comment,
 		})
 	}
 
@@ -333,12 +386,15 @@ func (c *MSSQLConnector) IntrospectTable(ctx context.Context, tableName string) 
 	}
 
 	return &model.TableSchema{
-		Name:        tableName,
-		Type:        tableType,
-		Columns:     modelColumns,
-		PrimaryKey:  pkCols,
-		ForeignKeys: foreignKeys,
-		Indexes:     []model.Index{},
+		Schema:        c.schemaName,
+		Name:          tableName,
+		Type:          tableType,
+		Comment:       t.Comment,
+		Columns:       modelColumns,
+		PrimaryKey:    pkCols,
+		ForeignKeys:   foreignKeys,
+		Indexes:       indexes,
+		IndexesStatus: "complete",
 	}, nil
 }
 
@@ -366,12 +422,15 @@ func (c *MSSQLConnector) GetStoredProcedures(ctx context.Context) ([]model.Store
 	result := make([]model.StoredProcedure, 0, len(routines))
 	for _, r := range routines {
 		returnType := ""
+		returnTypeStatus := "null"
 		if r.DataType != nil {
 			returnType = *r.DataType
+			returnTypeStatus = "available"
 		}
 		sp := model.StoredProcedure{
-			Name:       r.RoutineName,
-			ReturnType: returnType,
+			Name:             r.RoutineName,
+			ReturnType:       returnType,
+			ReturnTypeStatus: returnTypeStatus,
 		}
 		switch strings.ToUpper(r.RoutineType) {
 		case "PROCEDURE":
@@ -387,10 +446,11 @@ func (c *MSSQLConnector) GetStoredProcedures(ctx context.Context) ([]model.Store
 // --- internal fetch helpers ---
 
 func (c *MSSQLConnector) fetchTables(ctx context.Context) ([]tableRow, error) {
-	const query = `SELECT TABLE_NAME, TABLE_TYPE
-		FROM INFORMATION_SCHEMA.TABLES
-		WHERE TABLE_SCHEMA = @p1
-		ORDER BY TABLE_NAME`
+	const query = `SELECT tb.TABLE_NAME,tb.TABLE_TYPE,COALESCE(CONVERT(nvarchar(max),ep.value),'') AS table_comment
+		FROM INFORMATION_SCHEMA.TABLES tb JOIN sys.schemas s ON s.name=tb.TABLE_SCHEMA
+		JOIN sys.objects o ON o.schema_id=s.schema_id AND o.name=tb.TABLE_NAME
+		LEFT JOIN sys.extended_properties ep ON ep.major_id=o.object_id AND ep.minor_id=0 AND ep.name='MS_Description'
+		WHERE tb.TABLE_SCHEMA=@p1 ORDER BY tb.TABLE_NAME`
 
 	var rows []tableRow
 	if err := c.db.SelectContext(ctx, &rows, query, c.schemaName); err != nil {
@@ -407,8 +467,16 @@ func (c *MSSQLConnector) fetchColumns(ctx context.Context, tableName string) ([]
 			c.IS_NULLABLE,
 			c.COLUMN_DEFAULT,
 			c.CHARACTER_MAXIMUM_LENGTH,
-			c.ORDINAL_POSITION
+			c.NUMERIC_PRECISION,
+			c.NUMERIC_SCALE,
+			c.ORDINAL_POSITION,
+			COALESCE(sc.is_computed,0) AS IS_GENERATED,
+			COALESCE(CONVERT(nvarchar(max),ep.value),'') AS COLUMN_COMMENT
 		FROM INFORMATION_SCHEMA.COLUMNS c
+		JOIN sys.objects obj ON obj.name=c.TABLE_NAME
+		JOIN sys.schemas sch ON sch.schema_id=obj.schema_id AND sch.name=c.TABLE_SCHEMA
+		JOIN sys.columns sc ON sc.object_id=obj.object_id AND sc.name=c.COLUMN_NAME
+		LEFT JOIN sys.extended_properties ep ON ep.major_id=obj.object_id AND ep.minor_id=sc.column_id AND ep.name='MS_Description'
 		WHERE c.TABLE_SCHEMA = @p1`
 
 	args := []interface{}{c.schemaName}
@@ -459,6 +527,8 @@ func (c *MSSQLConnector) fetchPrimaryKeys(ctx context.Context) ([]pkRow, error) 
 
 func (c *MSSQLConnector) fetchForeignKeys(ctx context.Context) ([]fkRow, error) {
 	const query = `SELECT
+			fk.name AS CONSTRAINT_NAME,
+			fkc.constraint_column_id AS POSITION,
 			fk_tab.name AS TABLE_NAME,
 			fk_col.name AS COLUMN_NAME,
 			pk_tab.name AS REFERENCED_TABLE_NAME,
@@ -472,7 +542,8 @@ func (c *MSSQLConnector) fetchForeignKeys(ctx context.Context) ([]fkRow, error) 
 		JOIN sys.tables pk_tab ON fkc.referenced_object_id = pk_tab.object_id
 		JOIN sys.columns pk_col ON fkc.referenced_object_id = pk_col.object_id AND fkc.referenced_column_id = pk_col.column_id
 		JOIN sys.schemas s ON fk_tab.schema_id = s.schema_id
-		WHERE s.name = @p1`
+		WHERE s.name = @p1
+		ORDER BY fk_tab.name, fk.name, fkc.constraint_column_id`
 
 	var rows []fkRow
 	if err := c.db.SelectContext(ctx, &rows, query, c.schemaName); err != nil {
@@ -494,6 +565,130 @@ func (c *MSSQLConnector) fetchRoutines(ctx context.Context) ([]routineRow, error
 	return rows, nil
 }
 
+func (c *MSSQLConnector) fetchIndexes(ctx context.Context, tableName string) ([]model.Index, error) {
+	byTable, err := c.fetchIndexMap(ctx, tableName)
+	if err != nil {
+		return nil, err
+	}
+	return byTable[tableName], nil
+}
+
+func (c *MSSQLConnector) fetchIndexMap(ctx context.Context, tableName string) (map[string][]model.Index, error) {
+	const q = `SELECT t.name AS table_name, i.name AS index_name, c.name AS column_name, i.is_unique, i.is_primary_key AS is_primary,
+		COALESCE(ic.is_included_column,0) AS is_included_column, COALESCE(ic.key_ordinal,0) AS key_ordinal, i.filter_definition, i.type_desc
+		FROM sys.indexes i
+	JOIN sys.tables t ON t.object_id=i.object_id
+	JOIN sys.schemas s ON s.schema_id=t.schema_id
+	LEFT JOIN sys.index_columns ic ON ic.object_id=i.object_id AND ic.index_id=i.index_id
+	LEFT JOIN sys.columns c ON c.object_id=ic.object_id AND c.column_id=ic.column_id
+	WHERE s.name=@p1 AND (@p2='' OR t.name=@p2) AND i.is_hypothetical=0 AND i.type > 0
+	ORDER BY t.name, i.name, CASE WHEN ic.is_included_column=0 THEN ic.key_ordinal ELSE 2147483647 END, ic.index_column_id`
+	var rows []indexRow
+	if err := c.db.SelectContext(ctx, &rows, q, c.schemaName, tableName); err != nil {
+		return nil, err
+	}
+	byName := make(map[string]map[string]*model.Index)
+	order := make(map[string][]string)
+	for _, r := range rows {
+		if byName[r.TableName] == nil {
+			byName[r.TableName] = make(map[string]*model.Index)
+		}
+		idx := byName[r.TableName][r.Name]
+		if idx == nil {
+			idx = &model.Index{Name: r.Name, Columns: []string{}, IsUnique: r.Unique, IsPrimary: r.Primary, Method: r.Method}
+			if r.Filter != nil {
+				idx.Predicate = *r.Filter
+			}
+			byName[r.TableName][r.Name] = idx
+			order[r.TableName] = append(order[r.TableName], r.Name)
+		}
+		if r.Column == nil {
+			continue
+		}
+		if r.Included {
+			idx.IncludedColumns = append(idx.IncludedColumns, *r.Column)
+		} else if r.Ordinal > 0 {
+			idx.Columns = append(idx.Columns, *r.Column)
+		}
+	}
+	out := make(map[string][]model.Index, len(order))
+	for table, names := range order {
+		items := make([]model.Index, 0, len(names))
+		for _, name := range names {
+			items = append(items, *byName[table][name])
+		}
+		out[table] = items
+	}
+	return out, nil
+}
+
+func (c *MSSQLConnector) ListCatalog(ctx context.Context, schemaName, search, objectType string) ([]connector.CatalogObject, error) {
+	if schemaName == "" {
+		schemaName = c.schemaName
+	}
+	if schemaName != c.schemaName {
+		return []connector.CatalogObject{}, nil
+	}
+	const q = `SELECT s.name AS schema_name,o.name AS object_name,CASE o.type WHEN 'V' THEN 'view' ELSE 'table' END AS object_type
+		FROM sys.objects o JOIN sys.schemas s ON s.schema_id=o.schema_id
+		WHERE s.name=@p1 AND o.type IN ('U','V') AND (@p2='' OR CHARINDEX(LOWER(@p2),LOWER(o.name))>0)
+		AND (@p3='' OR LOWER(CASE o.type WHEN 'V' THEN 'view' ELSE 'table' END)=LOWER(@p3))
+		ORDER BY s.name,o.name`
+	var rows []struct {
+		Schema string `db:"schema_name"`
+		Name   string `db:"object_name"`
+		Type   string `db:"object_type"`
+	}
+	if err := c.db.SelectContext(ctx, &rows, q, schemaName, search, objectType); err != nil {
+		return nil, err
+	}
+	out := make([]connector.CatalogObject, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, connector.CatalogObject{Schema: r.Schema, Name: r.Name, Type: r.Type})
+	}
+	return out, nil
+}
+
+func (c *MSSQLConnector) SearchCatalog(ctx context.Context, schemaName, term, objectType string) ([]connector.SchemaMatch, error) {
+	if schemaName == "" {
+		schemaName = c.schemaName
+	}
+	if schemaName != c.schemaName {
+		return []connector.SchemaMatch{}, nil
+	}
+	const q = `SELECT s.name AS schema_name,o.name AS object_name,CASE o.type WHEN 'V' THEN 'view' ELSE 'table' END AS object_type,
+		'' AS matched_column,'object_name' AS match_reason,COALESCE(CONVERT(nvarchar(max),ep.value),'') AS comment
+		FROM sys.objects o JOIN sys.schemas s ON s.schema_id=o.schema_id
+		LEFT JOIN sys.extended_properties ep ON ep.major_id=o.object_id AND ep.minor_id=0 AND ep.name='MS_Description'
+		WHERE s.name=@p1 AND o.type IN ('U','V') AND CHARINDEX(LOWER(@p2),LOWER(o.name))>0
+		AND (@p3='' OR LOWER(CASE o.type WHEN 'V' THEN 'view' ELSE 'table' END)=LOWER(@p3))
+	UNION ALL
+	SELECT s.name,o.name,CASE o.type WHEN 'V' THEN 'view' ELSE 'table' END,c.name,
+		CASE WHEN CHARINDEX(LOWER(@p2),LOWER(c.name))>0 THEN 'column_name' ELSE 'column_comment' END,
+		COALESCE(CONVERT(nvarchar(max),cep.value),'')
+		FROM sys.objects o JOIN sys.schemas s ON s.schema_id=o.schema_id JOIN sys.columns c ON c.object_id=o.object_id
+		LEFT JOIN sys.extended_properties cep ON cep.major_id=o.object_id AND cep.minor_id=c.column_id AND cep.name='MS_Description'
+		WHERE s.name=@p1 AND o.type IN ('U','V') AND (CHARINDEX(LOWER(@p2),LOWER(c.name))>0 OR CHARINDEX(LOWER(@p2),LOWER(COALESCE(CONVERT(nvarchar(max),cep.value),'')))>0)
+	AND (@p3='' OR LOWER(CASE o.type WHEN 'V' THEN 'view' ELSE 'table' END)=LOWER(@p3))
+	ORDER BY schema_name,object_name,matched_column`
+	var rows []struct {
+		Schema  string `db:"schema_name"`
+		Name    string `db:"object_name"`
+		Type    string `db:"object_type"`
+		Column  string `db:"matched_column"`
+		Reason  string `db:"match_reason"`
+		Comment string `db:"comment"`
+	}
+	if err := c.db.SelectContext(ctx, &rows, q, schemaName, term, objectType); err != nil {
+		return nil, err
+	}
+	out := make([]connector.SchemaMatch, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, connector.SchemaMatch{CatalogObject: connector.CatalogObject{Schema: r.Schema, Name: r.Name, Type: r.Type}, MatchedColumn: r.Column, MatchReason: r.Reason, Comment: r.Comment})
+	}
+	return out, nil
+}
+
 // mapMSSQLType maps a SQL Server data type to a Go type string and a JSON
 // Schema type string.
 func mapMSSQLType(dataType string) (goType, jsonType string) {
@@ -501,15 +696,15 @@ func mapMSSQLType(dataType string) (goType, jsonType string) {
 	case "tinyint", "smallint", "int":
 		return "int32", "integer"
 	case "bigint":
-		return "int64", "integer"
+		return "int64", "string(bigint)"
 	case "float", "real":
 		return "float64", "number"
 	case "decimal", "numeric", "money", "smallmoney":
-		return "float64", "number"
+		return "string", "string(decimal)"
 	case "varchar", "nvarchar", "char", "nchar", "text", "ntext":
 		return "string", "string"
 	case "datetime", "datetime2", "smalldatetime":
-		return "time.Time", "string(date-time)"
+		return "time.Time", "string(datetime-local)"
 	case "datetimeoffset":
 		return "time.Time", "string(date-time)"
 	case "date":

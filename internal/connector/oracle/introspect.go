@@ -292,12 +292,13 @@ func (c *OracleConnector) IntrospectTable(ctx context.Context, tableName string)
 	}
 
 	return &model.TableSchema{
-		Name:        t.TableName,
-		Type:        tableType,
-		Columns:     modelColumns,
-		PrimaryKey:  pkCols,
-		ForeignKeys: foreignKeys,
-		Indexes:     []model.Index{},
+		Name:          t.TableName,
+		Type:          tableType,
+		Columns:       modelColumns,
+		PrimaryKey:    pkCols,
+		ForeignKeys:   foreignKeys,
+		Indexes:       []model.Index{},
+		IndexesStatus: "unsupported",
 	}, nil
 }
 

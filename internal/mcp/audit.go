@@ -23,6 +23,12 @@ type operationAudit struct {
 	ServiceName         string
 	AuthorizationResult string
 	RejectionReason     string
+	ReturnedRows        int
+	ReturnedBytes       int
+	BudgetTruncated     bool
+	FieldsOmitted       bool
+	ObjectsAuthorized   int
+	ObjectsFiltered     int
 }
 
 func (s *MCPServer) auditToolHandler(name string, handler server.ToolHandlerFunc) server.ToolHandlerFunc {
@@ -93,8 +99,30 @@ func (s *MCPServer) logOperation(ctx context.Context, audit *operationAudit, out
 		"authorization_result", audit.AuthorizationResult,
 		"rejection_reason", audit.RejectionReason,
 		"outcome", outcome,
+		"returned_rows", audit.ReturnedRows,
+		"returned_bytes", audit.ReturnedBytes,
+		"budget_truncated", audit.BudgetTruncated,
+		"fields_omitted", audit.FieldsOmitted,
+		"objects_authorized", audit.ObjectsAuthorized,
+		"objects_filtered", audit.ObjectsFiltered,
 		"duration_ms", float64(elapsed.Microseconds())/1000,
 	)
+}
+
+func recordResultSummary(ctx context.Context, rows, bytes int, budgetTruncated, fieldsOmitted bool) {
+	if audit, ok := ctx.Value(auditContextKey{}).(*operationAudit); ok {
+		audit.ReturnedRows = rows
+		audit.ReturnedBytes = bytes
+		audit.BudgetTruncated = budgetTruncated
+		audit.FieldsOmitted = fieldsOmitted
+	}
+}
+
+func recordObjectFilterSummary(ctx context.Context, authorized, filtered int) {
+	if audit, ok := ctx.Value(auditContextKey{}).(*operationAudit); ok {
+		audit.ObjectsAuthorized = authorized
+		audit.ObjectsFiltered = filtered
+	}
 }
 
 // recordAuthorization emits only identifiers and policy metadata. It never

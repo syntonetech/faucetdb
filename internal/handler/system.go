@@ -1147,7 +1147,9 @@ func (h *SystemHandler) MCPInfo(w http.ResponseWriter, r *http.Request) {
 	tools := []map[string]interface{}{
 		{"name": "faucet_list_services", "description": "List the database services the caller's role can access, with driver and access mode", "read_only": true},
 		{"name": "faucet_list_tables", "description": "List tables in a service with approximate row counts and column summaries", "read_only": true},
+		{"name": "faucet_search_schema", "description": "Search SQL Server and PostgreSQL catalog names, columns and comments with API-key permission filtering", "read_only": true},
 		{"name": "faucet_describe_table", "description": "Get a table's columns, types, primary and foreign keys, and indexes", "read_only": true},
+		{"name": "faucet_describe_tables", "description": "Describe up to 20 explicitly named tables with per-object permission checks", "read_only": true},
 		{"name": "faucet_query", "description": "Query records with filters, field selection, aggregates, grouping, ordering and pagination", "read_only": true},
 		{"name": "faucet_insert", "description": "Insert one or more records into a table", "read_only": false},
 		{"name": "faucet_update", "description": "Update records that match a required filter", "read_only": false},

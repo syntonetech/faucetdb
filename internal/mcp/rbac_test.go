@@ -328,6 +328,43 @@ func TestMCPRBAC_ScopedRole(t *testing.T) {
 	}
 }
 
+func TestMCPMetadataSearchAndBatchDescribeAuthorization(t *testing.T) {
+	env := newRBACTestEnv(t)
+	s := env.srv
+	ctx := env.ctxFor(t, "norules")
+	expectForbidden(t)(s.handleSearchSchema(ctx, callReq(map[string]interface{}{"service": rbacTestService, "search": "user"})))
+	deniedBatch, deniedErr := s.handleDescribeTables(ctx, callReq(map[string]interface{}{"service": rbacTestService, "tables": []interface{}{"users"}}))
+	expectOK(t)(deniedBatch, deniedErr)
+	if text := resultText(t, deniedBatch); strings.Contains(text, "email") || !strings.Contains(text, "not_found_or_forbidden") {
+		t.Fatalf("batch permission status leaked schema: %s", text)
+	}
+
+	ctx = env.ctxFor(t, "readonly")
+	result, err := s.handleDescribeTables(ctx, callReq(map[string]interface{}{"service": rbacTestService, "tables": []interface{}{"users", "orders"}, "include": []interface{}{"columns", "primary_key"}}))
+	expectOK(t)(result, err)
+	text := resultText(t, result)
+	if !strings.Contains(text, "\"status\": \"ok\"") || !strings.Contains(text, "\"primary_key\"") {
+		t.Fatalf("batch describe missing permitted schema: %s", text)
+	}
+
+	ctx = env.ctxFor(t, "scoped")
+	result, err = s.handleDescribeTables(ctx, callReq(map[string]interface{}{"service": rbacTestService, "tables": []interface{}{"users", "orders"}}))
+	expectOK(t)(result, err)
+	text = resultText(t, result)
+	if strings.Contains(text, "\"status\": \"ok\"") || !strings.Contains(text, "not_found_or_forbidden") {
+		t.Fatalf("batch result leaked schema to table-only role: %s", text)
+	}
+	if strings.Contains(text, "email") || strings.Contains(text, "total") {
+		t.Fatalf("batch denial leaked structure/count: %s", text)
+	}
+
+	tooMany := make([]interface{}, 21)
+	for i := range tooMany {
+		tooMany[i] = "users"
+	}
+	expectToolError(t, "between 1 and 20")(s.handleDescribeTables(env.ctxFor(t, "readonly"), callReq(map[string]interface{}{"service": rbacTestService, "tables": tooMany})))
+}
+
 func TestMCPRBAC_DeniedPrincipals(t *testing.T) {
 	env := newRBACTestEnv(t)
 

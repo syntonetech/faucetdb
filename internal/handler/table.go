@@ -193,7 +193,7 @@ func (h *TableHandler) QueryRecords(w http.ResponseWriter, r *http.Request) {
 				// Can't change status code mid-stream; log and stop.
 				return
 			}
-			cleanMapValues(row)
+			connector.NormalizeScannedRow(rows, row)
 			enc.Encode(row)
 		}
 		return
@@ -207,7 +207,7 @@ func (h *TableHandler) QueryRecords(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "Failed to scan row: "+err.Error())
 			return
 		}
-		cleanMapValues(row)
+		connector.NormalizeScannedRow(rows, row)
 		records = append(records, row)
 	}
 	if err := rows.Err(); err != nil {
@@ -369,7 +369,7 @@ func (h *TableHandler) createRecordsContinue(w http.ResponseWriter, r *http.Requ
 					errIndices = append(errIndices, i)
 					continue
 				}
-				cleanMapValues(row)
+				connector.NormalizeScannedRow(rows, row)
 			}
 			rows.Close()
 			results[i] = row
@@ -418,7 +418,7 @@ func execInsert(ctx context.Context, exec connector.QueryExecutor, conn connecto
 			if err := rows.MapScan(row); err != nil {
 				return nil, err
 			}
-			cleanMapValues(row)
+			connector.NormalizeScannedRow(rows, row)
 			created = append(created, row)
 		}
 		if err := rows.Err(); err != nil {
@@ -587,7 +587,7 @@ func execSingleUpdate(ctx context.Context, exec connector.QueryExecutor, conn co
 			if err := rows.MapScan(row); err != nil {
 				return nil, err
 			}
-			cleanMapValues(row)
+			connector.NormalizeScannedRow(rows, row)
 		}
 		return row, rows.Err()
 	}
@@ -724,7 +724,7 @@ func (h *TableHandler) UpdateRecords(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusInternalServerError, "Failed to scan result: "+err.Error())
 				return
 			}
-			cleanMapValues(row)
+			connector.NormalizeScannedRow(rows, row)
 			updated = append(updated, row)
 		}
 		if err := rows.Err(); err != nil {

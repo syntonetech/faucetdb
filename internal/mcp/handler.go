@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"sort"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/mark3labs/mcp-go/mcp"
 )
@@ -29,6 +32,33 @@ func optionalString(request mcp.CallToolRequest, key string) string {
 // optionalInt extracts an optional integer argument from the tool request.
 func optionalInt(request mcp.CallToolRequest, key string, defaultVal int) int {
 	return request.GetInt(key, defaultVal)
+}
+
+func optionalBool(request mcp.CallToolRequest, key string, defaultVal bool) bool {
+	args := request.GetArguments()
+	if args == nil {
+		return defaultVal
+	}
+	v, ok := args[key].(bool)
+	if !ok {
+		return defaultVal
+	}
+	return v
+}
+
+func uniqueStrings(items []string) []string {
+	set := map[string]bool{}
+	for _, v := range items {
+		if v != "" {
+			set[v] = true
+		}
+	}
+	out := make([]string, 0, len(set))
+	for v := range set {
+		out = append(out, v)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // optionalStringSlice extracts an optional string slice argument from the tool request.
@@ -109,6 +139,188 @@ func successJSON(data interface{}) (*mcp.CallToolResult, error) {
 		return nil, fmt.Errorf("failed to marshal response: %w", err)
 	}
 	return mcp.NewToolResultText(string(b)), nil
+}
+
+const (
+	mcpResponseBudgetBytes    = 1 << 20
+	mcpToolPayloadBudgetBytes = mcpResponseBudgetBytes - 4096
+	mcpFieldBudgetBytes       = 16 << 10
+)
+
+// boundedJSON preserves a valid JSON envelope and complete list items while
+// enforcing the UTF-8 byte budget. It reports any items removed from a page.
+func boundedJSON(data map[string]interface{}) (*mcp.CallToolResult, error) {
+	return boundedJSONValue(data)
+}
+
+func boundedJSONValue(value interface{}) (*mcp.CallToolResult, error) {
+	encode := func(v interface{}) ([]byte, error) { return json.MarshalIndent(v, "", "  ") }
+	b, err := encode(value)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal response: %w", err)
+	}
+	if len(b) > mcpToolPayloadBudgetBytes {
+		var normalized interface{}
+		if json.Unmarshal(b, &normalized) == nil {
+			value = normalized
+			b, err = encode(value)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	truncatedFields := []string{}
+	if len(b) > mcpToolPayloadBudgetBytes && truncateNestedText(value, "", &truncatedFields) {
+		if data, ok := value.(map[string]interface{}); ok {
+			data["truncated"] = true
+			data["truncation_reason"] = "field_byte_budget"
+			data["truncated_fields"] = uniqueStrings(truncatedFields)
+		}
+		b, err = encode(value)
+		if err != nil {
+			return nil, err
+		}
+	}
+	for len(b) > mcpToolPayloadBudgetBytes {
+		removed := false
+		data, _ := value.(map[string]interface{})
+		for _, key := range []string{"records", "objects", "matches", "tables"} {
+			if data == nil {
+				break
+			}
+			items, ok := data[key].([]interface{})
+			if !ok {
+				continue
+			}
+			if len(items) == 0 {
+				continue
+			}
+			data[key] = items[:len(items)-1]
+			if key == "records" {
+				data["returned_rows"] = len(items) - 1
+				data["count"] = len(items) - 1
+			}
+			data["truncated"] = true
+			data["truncation_reason"] = "response_byte_budget"
+			data["has_more"] = true
+			removed = true
+			break
+		}
+		if !removed {
+			removed = trimNestedMetadata(value)
+			if !removed {
+				return mcp.NewToolResultError("Response exceeds the configured 1 MiB budget; narrow the request or select fewer fields."), nil
+			}
+			if data != nil {
+				data["truncated"] = true
+				data["truncation_reason"] = "response_byte_budget"
+			}
+		}
+		b, err = encode(value)
+		if err != nil {
+			return nil, fmt.Errorf("failed to marshal response: %w", err)
+		}
+	}
+	data, _ := value.(map[string]interface{})
+	if data != nil {
+		if _, ok := data["returned_bytes"]; ok {
+			for i := 0; i < 3; i++ {
+				data["returned_bytes"] = len(b)
+				next, e := encode(data)
+				if e != nil {
+					return nil, e
+				}
+				if len(next) == len(b) {
+					b = next
+					break
+				}
+				b = next
+			}
+		}
+	}
+	return mcp.NewToolResultText(string(b)), nil
+}
+
+func truncateNestedText(value interface{}, path string, changed *[]string) bool {
+	switch v := value.(type) {
+	case map[string]interface{}:
+		any := false
+		for k, child := range v {
+			next := k
+			if path != "" {
+				next = path + "." + k
+			}
+			if s, ok := child.(string); ok && (k == "comment" || k == "description" || k == "predicate" || k == "default") {
+				if out, cut := truncateUTF8(s, mcpFieldBudgetBytes); cut {
+					v[k] = out + "…[truncated]"
+					*changed = append(*changed, next)
+					any = true
+				}
+			} else if truncateNestedText(child, next, changed) {
+				any = true
+			}
+		}
+		return any
+	case []interface{}:
+		any := false
+		for i, child := range v {
+			if truncateNestedText(child, fmt.Sprintf("%s[%d]", path, i), changed) {
+				any = true
+			}
+		}
+		return any
+	default:
+		return false
+	}
+}
+
+func trimNestedMetadata(value interface{}) bool {
+	obj, ok := value.(map[string]interface{})
+	if !ok {
+		return false
+	}
+	for _, key := range []string{"columns", "indexes", "foreign_keys", "matches"} {
+		if items, ok := obj[key].([]interface{}); ok && len(items) > 0 {
+			obj[key] = items[:len(items)-1]
+			sections, _ := obj["omitted_sections"].([]interface{})
+			obj["omitted_sections"] = append(sections, key)
+			return true
+		}
+	}
+	for _, child := range obj {
+		switch v := child.(type) {
+		case map[string]interface{}:
+			if trimNestedMetadata(v) {
+				return true
+			}
+		case []interface{}:
+			for _, item := range v {
+				if trimNestedMetadata(item) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func responseJSONSize(data interface{}) int {
+	b, err := json.MarshalIndent(data, "", "  ")
+	if err != nil {
+		return 0
+	}
+	return len(b)
+}
+
+func truncateUTF8(s string, maxBytes int) (string, bool) {
+	if len(s) <= maxBytes {
+		return s, false
+	}
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return strings.ToValidUTF8(s[:end], "�"), true
 }
 
 // toolError returns a tool-level error result. Errors returned this way are

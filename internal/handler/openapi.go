@@ -248,13 +248,38 @@ func buildTableSchema(table model.TableSchema) map[string]interface{} {
 
 	for _, col := range table.Columns {
 		prop := map[string]interface{}{
-			"type": jsonSchemaType(col.JsonType),
+			"type":                   jsonSchemaType(col.JsonType),
+			"x-faucet-database-type": col.Type,
+			"x-faucet-json-type":     col.JsonType,
+		}
+		if strings.HasPrefix(col.JsonType, "string(") {
+			semantics := strings.TrimSuffix(strings.TrimPrefix(col.JsonType, "string("), ")")
+			switch semantics {
+			case "date-time":
+				prop["format"] = "date-time"
+			case "decimal":
+				prop["x-faucet-logical-type"] = "decimal"
+				prop["x-faucet-numeric-encoding"] = "exact-decimal-string"
+			case "bigint":
+				prop["x-faucet-logical-type"] = "bigint"
+				prop["x-faucet-numeric-encoding"] = "base-10-integer-string"
+			case "datetime-local":
+				prop["x-faucet-temporal-semantics"] = "local-no-time-zone"
+			default:
+				prop["format"] = semantics
+			}
 		}
 		if col.Comment != "" {
 			prop["description"] = col.Comment
 		}
 		if col.MaxLength != nil {
 			prop["maxLength"] = *col.MaxLength
+		}
+		if col.Precision != nil {
+			prop["x-faucet-precision"] = *col.Precision
+		}
+		if col.Scale != nil {
+			prop["x-faucet-scale"] = *col.Scale
 		}
 		if col.IsAutoIncrement {
 			prop["readOnly"] = true

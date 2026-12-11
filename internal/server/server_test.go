@@ -1331,7 +1331,9 @@ func TestMCPInfo_ToolStructure(t *testing.T) {
 	expectedTools := []string{
 		"faucet_list_services",
 		"faucet_list_tables",
+		"faucet_search_schema",
 		"faucet_describe_table",
+		"faucet_describe_tables",
 		"faucet_query",
 		"faucet_insert",
 		"faucet_update",
@@ -1568,20 +1570,22 @@ func TestMCPEndpoint_E2E_FullProtocolFlow(t *testing.T) {
 		t.Fatalf("ListTools: %v", err)
 	}
 
-	if len(toolsResult.Tools) != 8 {
-		t.Errorf("got %d tools, want 8", len(toolsResult.Tools))
+	if len(toolsResult.Tools) != 10 {
+		t.Errorf("got %d tools, want 10", len(toolsResult.Tools))
 	}
 
 	// Verify expected tool names are present
 	expectedTools := map[string]bool{
-		"faucet_list_services":  false,
-		"faucet_list_tables":    false,
-		"faucet_describe_table": false,
-		"faucet_query":          false,
-		"faucet_insert":         false,
-		"faucet_update":         false,
-		"faucet_delete":         false,
-		"faucet_raw_sql":        false,
+		"faucet_list_services":   false,
+		"faucet_list_tables":     false,
+		"faucet_search_schema":   false,
+		"faucet_describe_table":  false,
+		"faucet_describe_tables": false,
+		"faucet_query":           false,
+		"faucet_insert":          false,
+		"faucet_update":          false,
+		"faucet_delete":          false,
+		"faucet_raw_sql":         false,
 	}
 	for _, tool := range toolsResult.Tools {
 		if _, ok := expectedTools[tool.Name]; ok {
@@ -1689,11 +1693,13 @@ func TestMCPEndpoint_E2E_ToolAnnotations(t *testing.T) {
 	}
 
 	readOnlyTools := map[string]bool{
-		"faucet_list_services":  true,
-		"faucet_list_tables":    true,
-		"faucet_describe_table": true,
-		"faucet_query":          true,
-		"faucet_raw_sql":        false, // arbitrary SQL may modify data
+		"faucet_list_services":   true,
+		"faucet_list_tables":     true,
+		"faucet_search_schema":   true,
+		"faucet_describe_table":  true,
+		"faucet_describe_tables": true,
+		"faucet_query":           true,
+		"faucet_raw_sql":         false, // arbitrary SQL may modify data
 	}
 	mutatingTools := map[string]bool{
 		"faucet_insert": true,
@@ -1774,8 +1780,8 @@ func TestMCPEndpoint_E2E_APIKeyAuth(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools with API key: %v", err)
 	}
-	if len(toolsResult.Tools) != 8 {
-		t.Errorf("got %d tools via API key, want 8", len(toolsResult.Tools))
+	if len(toolsResult.Tools) != 10 {
+		t.Errorf("got %d tools via API key, want 10", len(toolsResult.Tools))
 	}
 }
 

@@ -11,13 +11,17 @@ type Schema struct {
 
 // TableSchema describes the structure of a single table or view.
 type TableSchema struct {
-	Name        string       `json:"name"`
-	Type        string       `json:"type"` // "table" or "view"
-	Columns     []Column     `json:"columns"`
-	PrimaryKey  []string     `json:"primary_key"`
-	ForeignKeys []ForeignKey `json:"foreign_keys"`
-	Indexes     []Index      `json:"indexes"`
-	RowCount    *int64       `json:"row_count,omitempty"`
+	Schema         string       `json:"schema,omitempty"`
+	Name           string       `json:"name"`
+	Type           string       `json:"type"` // "table" or "view"
+	Comment        string       `json:"comment,omitempty"`
+	Columns        []Column     `json:"columns"`
+	PrimaryKey     []string     `json:"primary_key"`
+	ForeignKeys    []ForeignKey `json:"foreign_keys"`
+	Indexes        []Index      `json:"indexes"`
+	IndexesStatus  string       `json:"indexes_status,omitempty"`
+	RowCount       *int64       `json:"row_count,omitempty"`
+	MetadataStatus string       `json:"metadata_status,omitempty"`
 }
 
 // Column describes a single column within a table or view.
@@ -30,6 +34,9 @@ type Column struct {
 	Nullable        bool    `json:"nullable"`
 	Default         *string `json:"default,omitempty"`
 	MaxLength       *int64  `json:"max_length,omitempty"`
+	Precision       *int64  `json:"precision,omitempty"`
+	Scale           *int64  `json:"scale,omitempty"`
+	Generated       bool    `json:"generated,omitempty"`
 	IsPrimaryKey    bool    `json:"is_primary_key"`
 	IsAutoIncrement bool    `json:"is_auto_increment"`
 	IsUnique        bool    `json:"is_unique"`
@@ -39,6 +46,7 @@ type Column struct {
 // ForeignKey describes a foreign key constraint between two tables.
 type ForeignKey struct {
 	Name             string `json:"name"`
+	Position         int    `json:"position,omitempty"`
 	ColumnName       string `json:"column_name"`
 	ReferencedTable  string `json:"referenced_table"`
 	ReferencedColumn string `json:"referenced_column"`
@@ -48,17 +56,22 @@ type ForeignKey struct {
 
 // Index describes a database index on one or more columns.
 type Index struct {
-	Name     string   `json:"name"`
-	Columns  []string `json:"columns"`
-	IsUnique bool     `json:"is_unique"`
+	Name            string   `json:"name"`
+	Columns         []string `json:"columns"`
+	IncludedColumns []string `json:"included_columns,omitempty"`
+	IsUnique        bool     `json:"is_unique"`
+	IsPrimary       bool     `json:"is_primary,omitempty"`
+	Method          string   `json:"method,omitempty"`
+	Predicate       string   `json:"predicate,omitempty"`
 }
 
 // StoredProcedure describes a stored procedure or function in the database.
 type StoredProcedure struct {
-	Name       string           `json:"name"`
-	Type       string           `json:"type"` // "procedure" or "function"
-	ReturnType string           `json:"return_type,omitempty"`
-	Parameters []ProcedureParam `json:"parameters,omitempty"`
+	Name             string           `json:"name"`
+	Type             string           `json:"type"` // "procedure" or "function"
+	ReturnType       string           `json:"return_type,omitempty"`
+	ReturnTypeStatus string           `json:"return_type_status,omitempty"`
+	Parameters       []ProcedureParam `json:"parameters,omitempty"`
 }
 
 // ProcedureParam describes a single parameter of a stored procedure or function.

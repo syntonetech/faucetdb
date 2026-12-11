@@ -311,12 +311,13 @@ func (c *SnowflakeConnector) IntrospectTable(ctx context.Context, tableName stri
 	}
 
 	return &model.TableSchema{
-		Name:        tableName,
-		Type:        tableType,
-		Columns:     modelColumns,
-		PrimaryKey:  pkCols,
-		ForeignKeys: foreignKeys,
-		Indexes:     []model.Index{},
+		Name:          tableName,
+		Type:          tableType,
+		Columns:       modelColumns,
+		PrimaryKey:    pkCols,
+		ForeignKeys:   foreignKeys,
+		Indexes:       []model.Index{},
+		IndexesStatus: "unsupported",
 	}, nil
 }
 
@@ -445,8 +446,8 @@ func (c *SnowflakeConnector) fetchForeignKeys(ctx context.Context) ([]fkRow, err
 			ColumnName:       fkColumnName,
 			ReferencedTable:  pkTableName,
 			ReferencedColumn: pkColumnName,
-			DeleteRule:        deleteRule,
-			UpdateRule:        updateRule,
+			DeleteRule:       deleteRule,
+			UpdateRule:       updateRule,
 		})
 	}
 	return rows, nil
