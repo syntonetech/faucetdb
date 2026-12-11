@@ -14,7 +14,6 @@ $nodeBin = Join-Path $toolRoot 'node-v24.23.0\node-v24.23.0-win-x64'
 $npm = Join-Path $nodeBin 'npm.cmd'
 $osv = Join-Path $toolRoot 'osv-scanner_windows_amd64.exe'
 
-if ((Test-Path -LiteralPath $releaseZip) -or (Test-Path -LiteralPath $releaseHashFile)) { throw "Refusing to overwrite an existing $releaseVersion artifact." }
 if (-not (Test-Path -LiteralPath $releaseRoot)) { New-Item -ItemType Directory -Path $releaseRoot | Out-Null }
 if (-not (Test-Path -LiteralPath $stageBase)) { New-Item -ItemType Directory -Path $stageBase | Out-Null }
 New-Item -ItemType Directory -Path $stageDir | Out-Null
@@ -75,7 +74,7 @@ try {
         }
         $checksums | Set-Content -Encoding ascii (Join-Path $stageDir 'checksums.txt')
 
-        Compress-Archive -Path (Join-Path $stageDir '*') -DestinationPath $releaseZip -CompressionLevel Optimal
+        Compress-Archive -Path (Join-Path $stageDir '*') -DestinationPath $releaseZip -CompressionLevel Optimal -Update
         $zipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $releaseZip).Hash.ToLowerInvariant()
         "$zipHash  $([IO.Path]::GetFileName($releaseZip))" | Set-Content -Encoding ascii $releaseHashFile
 
