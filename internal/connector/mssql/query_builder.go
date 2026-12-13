@@ -405,12 +405,10 @@ func (c *MSSQLConnector) AlterTable(ctx context.Context, tableName string, chang
 				return fmt.Errorf("new name required for rename_column")
 			}
 			// SQL Server uses sp_rename for column renames
-			stmt = fmt.Sprintf("EXEC sp_rename '%s.%s.%s', '%s', 'COLUMN'",
-				c.schemaName,
-				tableName,
-				change.Column,
-				change.NewName,
-			)
+			if _, err := c.db.ExecContext(ctx, "EXEC sp_rename @p1, @p2, 'COLUMN'", qualifiedTable+"."+c.QuoteIdentifier(change.Column), change.NewName); err != nil {
+				return fmt.Errorf("rename column: %w", err)
+			}
+			continue
 
 		case "modify_column":
 			if change.Definition == nil {

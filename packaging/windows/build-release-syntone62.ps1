@@ -54,10 +54,12 @@ try {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'nginx-faucet.conf') -Destination (Join-Path $stageDir 'nginx-location.conf')
 
         & $osv scan source -r $repoRoot --format cyclonedx-1-6 --all-packages --output-file (Join-Path $stageDir 'sbom.json') --verbosity error
+        if ($LASTEXITCODE -notin @(0,1)) { throw "OSV scan failed: $LASTEXITCODE" }
         if (-not (Test-Path -LiteralPath (Join-Path $stageDir 'sbom.json'))) { throw 'OSV Scanner did not create sbom.json.' }
 
         $sbomPath = Join-Path $stageDir 'sbom.json'
         $bom = Get-Content -LiteralPath $sbomPath -Raw | ConvertFrom-Json -AsHashtable
+        if (-not $bom.components.Count) { throw "Empty SBOM" }
         $bom.metadata = @{
             timestamp = $built
             component = @{ type = 'application'; name = 'faucet'; version = $releaseVersion; purl = "pkg:generic/faucet@$releaseVersion" }

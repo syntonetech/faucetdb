@@ -23,7 +23,7 @@ func TestAuditAggregatesObjectAuthorizationWithoutNames(t *testing.T) {
 	s.recordAuthorization(ctx, "erp", "_service", 1, nil)
 	s.recordAuthorization(ctx, "erp", "_schema/privateCustomerTable", 1, &rbac.Denial{Reason: "sensitive object-specific denial"})
 	s.recordAuthorization(ctx, "erp", "_schema/allowedTable", 1, nil)
-	recordResultSummary(ctx, 3, 512, true, false)
+	recordResultSummary(ctx, 3, 512, true, false, "")
 	s.logOperation(ctx, audit, "success", 25*time.Millisecond)
 
 	log := output.String()

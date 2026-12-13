@@ -3,6 +3,7 @@ package handler
 import (
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/go-chi/chi/v5"
 
@@ -58,6 +59,14 @@ func (h *SchemaHandler) ListTables(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	allowed, err := catalogAccess(r.Context(), h.store, serviceName, "_schema/")
+	if err != nil {
+		writeError(w, http.StatusForbidden, "Access denied")
+		return
+	}
+	hidden := func(t model.TableSchema) bool { return !allowed(t.Name) }
+	schema.Tables = slices.DeleteFunc(schema.Tables, hidden)
+	schema.Views = slices.DeleteFunc(schema.Views, hidden)
 	writeJSON(w, http.StatusOK, schema)
 }
 

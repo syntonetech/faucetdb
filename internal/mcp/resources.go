@@ -115,8 +115,11 @@ func (s *MCPServer) handleSchemaResource(
 	// Extract service and page options from URI: "faucet://schema/{service}?limit=100&offset=0".
 	uri := request.Params.URI
 	u, parseErr := url.Parse(uri)
+	if parseErr != nil || u.Scheme != "faucet" || u.Host != "schema" || u.User != nil {
+		return nil, errors.New("invalid schema URI")
+	}
 	serviceName := strings.TrimPrefix(u.Path, "/")
-	if parseErr != nil || u.Host != "schema" || serviceName == "" {
+	if serviceName == "" || strings.Contains(serviceName, "/") {
 		return nil, errors.New("invalid schema URI; expected faucet://schema/{service}")
 	}
 
@@ -194,7 +197,7 @@ func (s *MCPServer) handleSchemaResource(
 		return nil, errors.New("schema page exceeds the configured response budget")
 	}
 	text := tc.Text
-	recordResultSummary(ctx, len(page), len(text), false, false)
+	recordResultSummary(ctx, len(page), len(text), false, false, "")
 
 	return []mcp.ResourceContents{
 		mcp.TextResourceContents{

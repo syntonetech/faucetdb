@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -34,6 +35,7 @@ type operationAudit struct {
 	ServiceAuthChecks          int
 	ObjectAuthChecks           int
 	ObjectsDenied              int
+	InvalidObjects             int
 	PartialAuthorization       bool
 	TruncationReason           string
 	AuthorizationEventRecorded bool
@@ -63,16 +65,7 @@ func (s *MCPServer) auditToolHandler(name string, handler server.ToolHandlerFunc
 
 func (s *MCPServer) auditResourceHandler(name string, handler server.ResourceHandlerFunc) server.ResourceHandlerFunc {
 	return func(ctx context.Context, request mcp.ReadResourceRequest) ([]mcp.ResourceContents, error) {
-		uri := request.Params.URI
-		audit := &operationAudit{
-			MCPMethod:           "resources/read",
-			ResourceURI:         uri,
-			ResourceName:        name,
-			AuthorizationResult: "not_checked",
-		}
-		if strings.HasPrefix(uri, "faucet://schema/") {
-			audit.ServiceName = strings.TrimPrefix(uri, "faucet://schema/")
-		}
+		audit := &operationAudit{MCPMethod: "resources/read", ResourceURI: "faucet://" + name, ResourceName: name, AuthorizationResult: "not_checked"}
 		ctx = context.WithValue(ctx, auditContextKey{}, audit)
 		started := time.Now()
 		contents, err := handler(ctx, request)
@@ -94,7 +87,24 @@ func (s *MCPServer) logOperation(ctx context.Context, audit *operationAudit, out
 	if principal != nil {
 		keyID, roleID = principal.KeyID, principal.RoleID
 	}
-	audit.PartialAuthorization = audit.ObjectsDenied > 0 && audit.ObjectsAuthorized > 0 || audit.ObjectsFiltered > 0 && audit.ObjectsAuthorized > 0
+	audit.PartialAuthorization = audit.ObjectsAuthorized > 0 && (audit.ObjectsDenied+audit.ObjectsFiltered+audit.InvalidObjects > 0)
+	summary := audit.AuthorizationResult
+	switch {
+	case audit.PartialAuthorization:
+		summary = "partial"
+	case audit.ObjectsDenied+audit.ObjectsFiltered > 0:
+		summary = "denied"
+	case audit.InvalidObjects > 0:
+		summary = "invalid"
+	}
+	if audit.RejectionCategory == "" {
+		switch {
+		case audit.InvalidObjects > 0:
+			audit.RejectionCategory = "invalid_object"
+		case audit.ObjectsFiltered > 0:
+			audit.RejectionCategory = "catalog_filtered"
+		}
+	}
 	s.logger.InfoContext(ctx, "mcp_audit",
 		"event", "operation",
 		"request_id", middleware.GetRequestID(ctx),
@@ -104,7 +114,7 @@ func (s *MCPServer) logOperation(ctx context.Context, audit *operationAudit, out
 		"tool_name", audit.ToolName,
 		"resource_name", audit.ResourceName,
 		"resource_uri", audit.ResourceURI,
-		"service_name", audit.ServiceName,
+		"service_name", auditService(audit.ServiceName),
 		"authorization_result", audit.AuthorizationResult,
 		"rejection_reason", audit.RejectionReason,
 		"rejection_reason_category", audit.RejectionCategory,
@@ -120,18 +130,22 @@ func (s *MCPServer) logOperation(ctx context.Context, audit *operationAudit, out
 		"object_authorization_checks", audit.ObjectAuthChecks,
 		"objects_denied", audit.ObjectsDenied,
 		"partial_authorization", audit.PartialAuthorization,
+		"invalid_objects", audit.InvalidObjects,
+		"authorization_summary", summary,
 		"truncation_reason_category", audit.TruncationReason,
 		"duration_ms", float64(elapsed.Microseconds())/1000,
 	)
 }
 
-func recordResultSummary(ctx context.Context, rows, bytes int, budgetTruncated, fieldsOmitted bool) {
+func recordResultSummary(ctx context.Context, rows, bytes int, budgetTruncated, fieldsOmitted bool, reason string) {
 	if audit, ok := ctx.Value(auditContextKey{}).(*operationAudit); ok {
 		audit.ReturnedRows = rows
 		audit.ReturnedBytes = bytes
 		audit.BudgetTruncated = budgetTruncated
 		audit.FieldsOmitted = fieldsOmitted
 		switch {
+		case reason == "row_limit" || reason == "response_byte_budget":
+			audit.TruncationReason = reason
 		case budgetTruncated:
 			audit.TruncationReason = "response_budget"
 		case fieldsOmitted:
@@ -165,7 +179,7 @@ func (s *MCPServer) recordAuthorization(ctx context.Context, serviceName, compon
 		} else if objectScope {
 			reason = "object_access_denied"
 		} else {
-			reason = denial.Reason
+			reason = "service_or_action_denied"
 		}
 	}
 	if audit != nil {
@@ -185,10 +199,10 @@ func (s *MCPServer) recordAuthorization(ctx context.Context, serviceName, compon
 			audit.RejectionReason = reason
 		}
 		if err != nil && audit.RejectionCategory == "" {
-			if objectScope {
+			if reason == "authorization_check_failed" {
+				audit.RejectionCategory = reason
+			} else if objectScope {
 				audit.RejectionCategory = "object_access_denied"
-			} else if strings.Contains(reason, "failed") {
-				audit.RejectionCategory = "authorization_check_failed"
 			} else {
 				audit.RejectionCategory = "service_or_action_denied"
 			}
@@ -228,7 +242,7 @@ func (s *MCPServer) recordAuthorization(ctx context.Context, serviceName, compon
 		"role_id", roleID,
 		"mcp_method", method,
 		"tool_name", name,
-		"service_name", serviceName,
+		"service_name", auditService(serviceName),
 		"authorization_scope", map[bool]string{true: "object", false: "service_or_action"}[objectScope],
 		"component", loggedComponent,
 		"verb", rbac.VerbNames(verb),
@@ -243,4 +257,16 @@ func (s *MCPServer) setPolicyDenial(ctx context.Context, reason string) {
 		audit.RejectionReason = reason
 		audit.RejectionCategory = reason
 	}
+}
+
+func auditService(name string) string {
+	if len(name) > 128 || strings.HasPrefix(strings.ToLower(name), "faucet_") {
+		return "[redacted]"
+	}
+	for _, r := range name {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("_-.", r) {
+			return "[redacted]"
+		}
+	}
+	return name
 }

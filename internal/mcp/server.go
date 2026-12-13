@@ -146,42 +146,34 @@ func (s *MCPServer) authorize(ctx context.Context, service, component string, ve
 // to the short identity used by existing RBAC rules. Service visibility is
 // checked before loading its configuration; no target database is touched.
 func (s *MCPServer) authorizeObject(ctx context.Context, serviceName, name, componentPrefix string, verb int) (string, *mcp.CallToolResult) {
-	if !strings.Contains(name, ".") {
-		if err := query.ValidateIdentifier(name); err != nil {
-			result, _ := toolError("Invalid table name %q: %v", name, err)
+	var driver, schema string
+	// Short names that fit both dialects need no configuration lookup.
+	if strings.Contains(name, ".") || len(name) > 63 {
+		p := rbac.PrincipalFromContext(ctx)
+		if p == nil || !p.IsAdmin {
+			role, err := s.enforcer.Role(ctx, p)
+			if err == nil && !rbac.CanAccessService(role.Access, serviceName) {
+				err = &rbac.Denial{Reason: "Service access denied"}
+			}
+			if err != nil {
+				s.recordAuthorization(ctx, serviceName, "_service", verb, err)
+				return "", authorizationError(err)
+			}
+		}
+		svc, err := s.store.GetServiceByName(ctx, serviceName)
+		if err != nil || !svc.IsActive {
+			s.setPolicyDenial(ctx, "service_unavailable")
+			result, _ := toolError("%s", s.serviceUnavailable(ctx, serviceName))
 			return "", result
 		}
-		if denied := s.authorize(ctx, serviceName, componentPrefix+name, verb); denied != nil {
-			return "", denied
-		}
-		return name, nil
+		driver, schema = svc.Driver, svc.Schema
 	}
-	services, err := s.visibleServices(ctx)
+	tableName, err := query.NormalizeSchemaTableName(name, driver, schema)
 	if err != nil {
-		return "", authorizationError(err)
-	}
-	visible := false
-	for _, svc := range services {
-		if svc.Name == serviceName && svc.IsActive {
-			visible = true
-			break
+		if a, ok := ctx.Value(auditContextKey{}).(*operationAudit); ok {
+			a.InvalidObjects++
 		}
-	}
-	if !visible {
-		if denied := s.authorize(ctx, serviceName, componentPrefix+name, verb); denied != nil {
-			return "", denied
-		}
-		result, _ := toolError("%s", s.serviceUnavailable(ctx, serviceName))
-		return "", result
-	}
-	svc, err := s.store.GetServiceByName(ctx, serviceName)
-	if err != nil {
-		result, _ := toolError("%s", s.serviceUnavailable(ctx, serviceName))
-		return "", result
-	}
-	tableName, err := query.NormalizeSchemaTableName(name, svc.Driver, svc.Schema)
-	if err != nil {
-		result, _ := toolError("Invalid table name %q: %v", name, err)
+		result, _ := toolError("Invalid table name: %v", err)
 		return "", result
 	}
 	if denied := s.authorize(ctx, serviceName, componentPrefix+tableName, verb); denied != nil {

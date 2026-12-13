@@ -168,6 +168,10 @@ func RequireAccess(enforcer *rbac.Enforcer, stores ...*config.Store) func(http.H
 			component := routeComponent(r)
 			if store != nil {
 				canonical, changed, err := canonicalizeRouteObject(r, store, enforcer, principal, serviceName, component)
+				if errors.Is(err, rbac.ErrForbidden) {
+					writeAuthError(w, http.StatusForbidden, "Access denied", nil)
+					return
+				}
 				if err != nil {
 					writeAuthError(w, http.StatusBadRequest, "Invalid table name", nil)
 					return
@@ -212,12 +216,12 @@ func canonicalizeRouteObject(r *http.Request, store *config.Store, enforcer *rba
 	if !principal.IsAdmin {
 		role, err := enforcer.Role(r.Context(), principal)
 		if err != nil || !rbac.CanAccessService(role.Access, serviceName) {
-			return component, false, nil
+			return "", false, rbac.ErrForbidden
 		}
 	}
 	svc, err := store.GetServiceByName(r.Context(), serviceName)
 	if err != nil {
-		return component, false, nil
+		return "", false, err
 	}
 	canonical, err := query.NormalizeSchemaTableName(objectName, svc.Driver, svc.Schema)
 	if err != nil {

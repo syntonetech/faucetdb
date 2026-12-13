@@ -31,13 +31,17 @@ func scanMCPRow(rows *sqlx.Rows) (map[string]interface{}, []string, []string, er
 	if err := rows.MapScan(row); err != nil {
 		return nil, nil, nil, err
 	}
-	omitted, truncated := map[string]bool{}, map[string]bool{}
+
 	typeByName := make(map[string]string, len(types))
 	for i, c := range cols {
 		if i < len(types) {
 			typeByName[c] = strings.ToLower(types[i].DatabaseTypeName())
 		}
 	}
+	return normalizeMCPRow(row, typeByName)
+}
+func normalizeMCPRow(row map[string]interface{}, typeByName map[string]string) (map[string]interface{}, []string, []string, error) {
+	omitted, truncated := map[string]bool{}, map[string]bool{}
 	for name, value := range row {
 		dbtype := typeByName[name]
 		if value == nil {

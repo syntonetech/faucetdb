@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/faucetdb/faucet/internal/model"
 	"github.com/mark3labs/mcp-go/mcp"
@@ -143,5 +144,22 @@ func TestLargeBinaryDefaultProjectionAndExplicitOmission(t *testing.T) {
 	text := resultText(t, explicitResult)
 	if !strings.Contains(text, `"binary_omitted": true`) || !strings.Contains(text, fmt.Sprintf(`"byte_length": %d`, len(payload))) || strings.Contains(text, "\\u00a5") {
 		t.Fatalf("explicit binary selection was not replaced with a bounded omission marker: %s", text)
+	}
+}
+
+func TestExactDriverValues(t *testing.T) {
+	stamp := time.Date(2026, 12, 13, 1, 2, 3, 123456700, time.FixedZone("east", 8*3600))
+	for typ, want := range map[string]string{"bigint": "9007199254740993", "decimal": "1234567890123.0000000010", "numeric": "1234567890123.0000000010", "timestamp": "2026-12-13T01:02:03.1234567", "datetime2": "2026-12-13T01:02:03.1234567", "timestamptz": "2026-12-13T01:02:03.1234567+08:00", "datetimeoffset": "2026-12-13T01:02:03.1234567+08:00"} {
+		var value any = stamp
+		switch typ {
+		case "bigint":
+			value = int64(9007199254740993)
+		case "decimal", "numeric":
+			value = []byte(want)
+		}
+		row, _, _, err := normalizeMCPRow(map[string]any{"v": value}, map[string]string{"v": typ})
+		if err != nil || row["v"] != want {
+			t.Errorf("%s: %v %v", typ, row, err)
+		}
 	}
 }

@@ -59,13 +59,14 @@ func DefaultConfig() Config {
 // Server is the top-level HTTP server for Faucet. It owns the Chi router,
 // the connector registry, configuration store, and authentication service.
 type Server struct {
-	cfg        Config
-	router     chi.Router
-	registry   *connector.Registry
-	store      *config.Store
-	authSvc    *service.AuthService
-	httpServer *http.Server
-	logger     *slog.Logger
+	cfg         Config
+	router      chi.Router
+	registry    *connector.Registry
+	store       *config.Store
+	authSvc     *service.AuthService
+	httpServer  *http.Server
+	stopStreams context.CancelFunc
+	logger      *slog.Logger
 }
 
 // New creates a new Server, wires up all routes and middleware, and returns
@@ -128,6 +129,9 @@ func (s *Server) setupRouter() {
 	// /mcp-config so browser navigation can never fall through to the MCP path.
 	mcpSrv := fmcp.NewMCPServer(s.registry, s.store, s.logger)
 	mcpHandler := http.MaxBytesHandler(mcpSrv.HTTPHandler(s.cfg.MCPAllowedHosts), s.cfg.MaxBodySize)
+	streams, stop := context.WithCancel(context.Background())
+	s.stopStreams = stop
+	mcpHandler = streamLifecycle(streams, mcpHandler)
 	mcpHandler = middleware.RequireAllowedOrigin(s.cfg.MCPAllowedOrigins)(mcpHandler)
 	mcpHandler = middleware.AuthenticateMCPAPIKey(s.authSvc, s.logger)(mcpHandler)
 	r.Handle("/mcp", mcpHandler)
@@ -373,6 +377,7 @@ func (s *Server) ListenAndServe() error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), s.cfg.ShutdownTimeout)
 	defer cancel()
 
+	s.stopStreams()
 	if err := s.httpServer.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("server shutdown: %w", err)
 	}

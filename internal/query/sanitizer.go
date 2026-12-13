@@ -64,7 +64,11 @@ func ValidateIdentifiers(names []string) error {
 // Delimited names and names containing literal dots are intentionally outside
 // this API's grammar; SQL identifiers are quoted later by the connector.
 func NormalizeSchemaTableName(name, driver, defaultSchema string) (string, error) {
-	parts := strings.Split(name, ".")
+	// PostgreSQL truncates overlong quoted identifiers before lookup.
+	parts := strings.SplitN(name, ".", 3)
+	if driver == "postgres" && (len(parts[0]) > 63 || len(parts) == 2 && len(parts[1]) > 63 || len(defaultSchema) > 63) {
+		return "", fmt.Errorf("PostgreSQL identifiers must fit in 63 bytes")
+	}
 	if len(parts) == 1 {
 		if err := ValidateIdentifier(parts[0]); err != nil {
 			return "", err
@@ -92,7 +96,7 @@ func NormalizeSchemaTableName(name, driver, defaultSchema string) (string, error
 		return "", fmt.Errorf("invalid table name: %w", err)
 	}
 	if defaultSchema == "" || parts[0] != defaultSchema {
-		return "", fmt.Errorf("only the configured schema %q is available", defaultSchema)
+		return "", fmt.Errorf("only the configured schema is available")
 	}
 	return parts[1], nil
 }

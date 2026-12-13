@@ -417,7 +417,7 @@ func filterCatalogPermissions(ctx context.Context, s *MCPServer, service, prefix
 	out := make([]connector.CatalogObject, 0, len(objects))
 	componentPrefix := strings.TrimSuffix(prefix, "/")
 	for _, o := range objects {
-		if rbac.Allowed(role.Access, service, rbac.NormalizeComponent(componentPrefix+"/"+o.Name), model.VerbGet) {
+		if query.ValidateIdentifier(o.Name) == nil && rbac.Allowed(role.Access, service, componentPrefix+"/"+o.Name, model.VerbGet) {
 			out = append(out, o)
 		}
 	}
@@ -803,7 +803,7 @@ func (s *MCPServer) handleQuery(
 		result["truncation_reason"] = stats.Reason
 	}
 	addQueryPageState(result, offset, len(records), stats.Truncated)
-	recordResultSummary(ctx, len(records), responseJSONSize(result), stats.Truncated, len(stats.OmittedFields) > 0 || len(stats.TruncatedFields) > 0)
+	recordResultSummary(ctx, len(records), responseJSONSize(result), stats.Truncated, len(stats.OmittedFields) > 0 || len(stats.TruncatedFields) > 0, stats.Reason)
 
 	return boundedJSON(result)
 }
@@ -834,7 +834,8 @@ func (s *MCPServer) handleInsert(
 		return denied, nil
 	}
 
-	if _, denied := s.writableService(ctx, serviceName, "Insert operations are not permitted."); denied != nil {
+	svc, denied := s.writableService(ctx, serviceName, "Insert operations are not permitted.")
+	if denied != nil {
 		return denied, nil
 	}
 
@@ -856,8 +857,7 @@ func (s *MCPServer) handleInsert(
 
 	sqlStr, args, err := conn.BuildInsert(ctx, insertReq)
 	if err != nil {
-		names, _ := conn.GetTableNames(ctx)
-		return toolError("Failed to build insert: %v\n\nAvailable tables: %v", err, names)
+		return toolError("Failed to build insert: %v", err)
 	}
 
 	db := conn.DB()
@@ -865,8 +865,8 @@ func (s *MCPServer) handleInsert(
 	// SQL Server: when inserting explicit values into an IDENTITY column,
 	// wrap the insert in a transaction with SET IDENTITY_INSERT ON/OFF.
 	if conn.DriverName() == "mssql" {
-		if needsIdentity := s.hasIdentityColumnInRecords(ctx, conn, tableName, records); needsIdentity {
-			return s.execMSSQLIdentityInsert(ctx, conn, tableName, sqlStr, args)
+		if needsIdentity := s.hasIdentityColumnInRecords(ctx, conn, canonicalTable, records); needsIdentity {
+			return s.execMSSQLIdentityInsert(ctx, conn, svc.Schema, canonicalTable, sqlStr, args)
 		}
 	}
 
@@ -1192,9 +1192,10 @@ func (s *MCPServer) handleRawSQL(
 	if stats.Reason != "" {
 		result["truncation_reason"] = stats.Reason
 	} else if rowCount >= limit {
-		result["truncation_reason"] = "row_limit"
+		stats.Reason = "row_limit"
+		result["truncation_reason"] = stats.Reason
 	}
-	recordResultSummary(ctx, len(records), responseJSONSize(result), truncated, len(stats.OmittedFields) > 0 || len(stats.TruncatedFields) > 0)
+	recordResultSummary(ctx, len(records), responseJSONSize(result), truncated, len(stats.OmittedFields) > 0 || len(stats.TruncatedFields) > 0, stats.Reason)
 	if stats.Reason == "response_byte_budget" {
 		result["message"] = "Results truncated by the response byte budget. Narrow the query or select fewer fields."
 	} else if truncated {
@@ -1236,8 +1237,11 @@ func (s *MCPServer) hasIdentityColumnInRecords(ctx context.Context, conn connect
 // execMSSQLIdentityInsert wraps a SQL Server INSERT in a transaction with
 // SET IDENTITY_INSERT ON/OFF so that explicit values can be inserted into
 // IDENTITY columns.
-func (s *MCPServer) execMSSQLIdentityInsert(ctx context.Context, conn connector.Connector, tableName, sqlStr string, args []interface{}) (*mcp.CallToolResult, error) {
-	qualifiedTable := conn.QuoteIdentifier(tableName)
+func (s *MCPServer) execMSSQLIdentityInsert(ctx context.Context, conn connector.Connector, schema, tableName, sqlStr string, args []interface{}) (*mcp.CallToolResult, error) {
+	if schema == "" {
+		schema = "dbo"
+	}
+	qualifiedTable := conn.QuoteIdentifier(schema) + "." + conn.QuoteIdentifier(tableName)
 
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {

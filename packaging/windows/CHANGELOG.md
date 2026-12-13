@@ -5,6 +5,7 @@
 - Canonicalized short and configured-schema-qualified SQL Server/PostgreSQL names before object authorization and connector use; historical short-name RBAC rules remain effective.
 - Added bounded object-authorization aggregates and non-sensitive rejection/truncation categories to MCP audit records.
 - Exposed version, commit, build time, logical build ID, and process start time through the existing administrator-only system info API.
+- Forwarded SSE flushes through HTTP logging, renewed the existing write deadline after each GET flush and canceled listeners on successful same-key DELETE or graceful shutdown.
 - Retained mcp-go v1.7.0 protocol negotiation, legacy GET SSE heartbeat, and modern GET/DELETE 405 behavior.
 
 ## Compatibility

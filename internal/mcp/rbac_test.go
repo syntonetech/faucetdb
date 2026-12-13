@@ -414,11 +414,16 @@ func TestMCPListColumnsRequiresSchemaObjectPermission(t *testing.T) {
 		{ServiceName: rbacTestService, Component: "_table", VerbMask: model.VerbGet},
 		{ServiceName: rbacTestService, Component: "_table/users", VerbMask: model.VerbGet},
 	})
-	res, err := env.srv.handleListTables(env.ctxFor(t, "table_catalog_only"), callReq(map[string]interface{}{
+	a := &operationAudit{AuthorizationResult: "not_checked"}
+	ctx := context.WithValue(env.ctxFor(t, "table_catalog_only"), auditContextKey{}, a)
+	res, err := env.srv.handleListTables(ctx, callReq(map[string]interface{}{
 		"service": rbacTestService, "search": "users", "include_columns": true,
 	}))
 	expectOK(t)(res, err)
 	text := resultText(t, res)
+	if a.ServiceAuthChecks != 1 || a.ObjectsAuthorized != 1 || a.ObjectsDenied != 1 {
+		t.Fatalf("bad include_columns audit: %+v", a)
+	}
 	if strings.Contains(text, `"columns"`) || strings.Contains(text, "email") {
 		t.Fatalf("table-only permission leaked column metadata: %s", text)
 	}
@@ -1221,5 +1226,35 @@ func TestMCPRBAC_SchemaResourceDoesNotLeakServiceNames(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "private_hr") {
 		t.Errorf("error leaks a service the role cannot see: %v", err)
+	}
+}
+
+func TestQualifiedCRUDAndSchemaIsolation(t *testing.T) {
+	env := newRBACTestEnv(t)
+	svc, err := env.store.GetServiceByName(context.Background(), rbacTestService)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Driver, svc.Schema = "postgres", "public"
+	if err := env.store.UpdateService(context.Background(), svc); err != nil {
+		t.Fatal(err)
+	}
+	env.createRole(t, "edit_users", true, []model.RoleAccess{{ServiceName: rbacTestService, Component: "_table/users", VerbMask: model.VerbAll}})
+	ctx := env.ctxFor(t, "edit_users")
+	for _, name := range []string{"other.users", "public.orders", "public.users"} {
+		for _, tool := range env.allTools(name) {
+			switch tool.name {
+			case "faucet_insert", "faucet_update", "faucet_delete":
+				res, err := tool.call(ctx)
+				if name == "public.users" {
+					expectOK(t)(res, err)
+				} else if err != nil || !res.IsError {
+					t.Fatalf("unexpected grant %s %s", name, tool.name)
+				}
+			}
+		}
+	}
+	if env.userCount(t) != 1 {
+		t.Fatal("unexpected write count")
 	}
 }

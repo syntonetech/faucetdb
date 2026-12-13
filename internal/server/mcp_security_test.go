@@ -467,3 +467,47 @@ func mcpJSONRPC(method string, id int, params interface{}) []byte {
 	body, _ := json.Marshal(map[string]interface{}{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
 	return body
 }
+
+func TestLegacyStreamThroughRouter(t *testing.T) {
+	env := newTestEnv(t)
+	key := createRoleWithKey(t, env, "stream", "faucet_stream_test_00000000000001", []model.RoleAccess{{ServiceName: "*", Component: "*", VerbMask: model.VerbGet}})
+	done := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		env.server.ServeHTTP(w, r)
+		if r.Method == "GET" {
+			close(done)
+		}
+	}))
+	defer srv.Close()
+	client := &http.Client{Timeout: 2 * time.Second}
+	call := func(method string) *http.Response {
+		req, err := http.NewRequest(method, srv.URL+"/mcp", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-API-Key", key)
+		req.Header.Set("Accept", "text/event-stream")
+		req.Header.Set("Mcp-Session-Id", "test-session")
+		req.Header.Set("Mcp-Protocol-Version", "2025-11-25")
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.StatusCode != 200 {
+			res.Body.Close()
+			t.Fatal(res.StatusCode)
+		}
+		return res
+	}
+	stream := call("GET")
+	defer stream.Body.Close()
+	if stream.Header.Get("Content-Type") != "text/event-stream" {
+		t.Fatal("missing SSE")
+	}
+	call("DELETE").Body.Close()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("DELETE did not release listener")
+	}
+}

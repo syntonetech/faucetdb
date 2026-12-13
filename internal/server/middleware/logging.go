@@ -3,6 +3,7 @@ package middleware
 import (
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -27,7 +28,7 @@ func Logger(logger *slog.Logger) func(http.Handler) http.Handler {
 
 			logger.Log(r.Context(), level, "request",
 				"method", r.Method,
-				"path", r.URL.Path,
+				"path", auditPath(r.URL.Path),
 				"status", ww.status,
 				"duration_ms", float64(duration.Microseconds())/1000.0,
 				"bytes", ww.bytes,
@@ -69,4 +70,21 @@ func (w *responseWriter) Write(b []byte) (int, error) {
 // and other interface assertions through middleware chains.
 func (w *responseWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
+}
+
+// Chi's compressor checks http.Flusher directly, without following Unwrap.
+func (w *responseWriter) Flush() {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+	_ = http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+func auditPath(path string) string {
+	for _, marker := range []string{"/_schema/", "/_table/", "/system/contract/"} {
+		if prefix, _, ok := strings.Cut(path, marker); ok {
+			return prefix + marker + "[redacted]"
+		}
+	}
+	return path
 }

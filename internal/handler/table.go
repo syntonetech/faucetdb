@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -47,6 +48,12 @@ func (h *TableHandler) ListTableNames(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	allowed, err := catalogAccess(r.Context(), h.store, serviceName, "_table/")
+	if err != nil {
+		writeError(w, http.StatusForbidden, "Access denied")
+		return
+	}
+	names = slices.DeleteFunc(names, func(name string) bool { return !allowed(name) })
 	writeJSON(w, http.StatusOK, model.ListResponse{
 		Resource: stringsToResources("name", names),
 	})
