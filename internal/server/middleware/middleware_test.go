@@ -362,6 +362,47 @@ func TestRequireAccess_GetOnlyRole(t *testing.T) {
 	}
 }
 
+func TestRequireAccessCanonicalizesConfiguredSchemaQualifiedRESTPath(t *testing.T) {
+	store := newAccessStore(t)
+	if err := store.CreateService(context.Background(), &model.ServiceConfig{
+		Name: "mssql", Driver: "mssql", Schema: "dbo", IsActive: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	roleID := createRole(t, store, "reader", true, []model.RoleAccess{{
+		ServiceName: "mssql", Component: "_table/users", VerbMask: model.VerbGet,
+	}})
+	r := chi.NewRouter()
+	r.Use(withPrincipal(apiKeyPrincipal(roleID)))
+	r.Route("/api/v1", func(r chi.Router) {
+		r.Route("/{serviceName}", func(r chi.Router) {
+			r.Use(RequireAccess(rbac.NewEnforcer(store), store))
+			r.Get("/_table/{tableName}", func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(chi.URLParam(r, "tableName")))
+			})
+		})
+	})
+
+	fullName := doRequest(r, http.MethodGet, "/api/v1/mssql/_table/dbo.users")
+	if fullName.Code != http.StatusOK || strings.TrimSpace(fullName.Body.String()) != "dbo.users" {
+		t.Fatalf("configured schema-qualified path = %d %q, want 200 dbo.users", fullName.Code, fullName.Body.String())
+	}
+	shortName := doRequest(r, http.MethodGet, "/api/v1/mssql/_table/users")
+	if shortName.Code != http.StatusOK {
+		t.Fatalf("short-name path = %d, want 200: %s", shortName.Code, shortName.Body.String())
+	}
+	for _, path := range []string{
+		"/api/v1/mssql/_table/other.users",
+		"/api/v1/mssql/_table/db.dbo.users",
+		"/api/v1/mssql/_table/server.db.dbo.users",
+	} {
+		resp := doRequest(r, http.MethodGet, path)
+		if resp.Code != http.StatusBadRequest {
+			t.Errorf("path %s = %d, want 400: %s", path, resp.Code, resp.Body.String())
+		}
+	}
+}
+
 func TestRequireAccess_DeniedRoles(t *testing.T) {
 	store := newAccessStore(t)
 	enf := rbac.NewEnforcer(store)

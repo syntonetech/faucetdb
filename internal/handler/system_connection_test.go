@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"time"
 	"database/sql"
 	"net/http"
 	"os"
@@ -225,14 +226,24 @@ func TestTestConnection_PausedServiceStaysPaused(t *testing.T) {
 func TestInfo(t *testing.T) {
 	env := newTestEnv(t)
 	env.handler.Version = "v9.9.9"
+	env.handler.Commit = "0123456789abcdef"
+	env.handler.BuildTime = "2026-12-13T10:00:00Z"
+	env.handler.StartedAt = time.Date(2026, 12, 13, 10, 1, 0, 0, time.UTC)
 	rr := env.do(t, "GET", "/api/v1/system/info", nil)
 	assertStatus(t, rr, http.StatusOK)
 	var resp struct {
-		Version string   `json:"version"`
-		Drivers []string `json:"drivers"`
+		Version   string   `json:"version"`
+		Commit    string   `json:"commit"`
+		BuildID   string   `json:"build_id"`
+		Built     string   `json:"built"`
+		StartedAt string   `json:"started_at"`
+		Drivers   []string `json:"drivers"`
 	}
 	decodeJSON(t, rr, &resp)
 	if resp.Version != "v9.9.9" || len(resp.Drivers) != 1 || resp.Drivers[0] != "sqlite" {
 		t.Errorf("got %+v", resp)
+	}
+	if resp.Commit != "0123456789abcdef" || resp.BuildID != "0123456789abcdef@2026-12-13T10:00:00Z" || resp.Built != "2026-12-13T10:00:00Z" || resp.StartedAt != "2026-12-13T10:01:00Z" {
+		t.Errorf("build identity fields = %+v", resp)
 	}
 }

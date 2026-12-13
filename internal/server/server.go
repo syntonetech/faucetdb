@@ -37,6 +37,9 @@ type Config struct {
 	EnableUI          bool
 	MaxBodySize       int64 // bytes
 	Version           string
+	Commit            string
+	BuildTime         string
+	StartedAt         time.Time
 }
 
 // DefaultConfig returns a Config with sensible production defaults.
@@ -68,6 +71,9 @@ type Server struct {
 // New creates a new Server, wires up all routes and middleware, and returns
 // it ready to listen. Call ListenAndServe to start accepting connections.
 func New(cfg Config, registry *connector.Registry, store *config.Store, authSvc *service.AuthService, logger *slog.Logger) *Server {
+	if cfg.StartedAt.IsZero() {
+		cfg.StartedAt = time.Now().UTC()
+	}
 	if cfg.MaxBodySize <= 0 {
 		cfg.MaxBodySize = DefaultConfig().MaxBodySize
 	}
@@ -132,6 +138,9 @@ func (s *Server) setupRouter() {
 		// Setup endpoints — unauthenticated, only work when no admin exists
 		sysHandler := handler.NewSystemHandler(s.store, s.authSvc, s.registry)
 		sysHandler.Version = s.cfg.Version
+		sysHandler.Commit = s.cfg.Commit
+		sysHandler.BuildTime = s.cfg.BuildTime
+		sysHandler.StartedAt = s.cfg.StartedAt
 		r.Get("/setup", sysHandler.SetupStatus)
 		r.Post("/setup", sysHandler.SetupCreateAdmin)
 
@@ -201,7 +210,7 @@ func (s *Server) setupRouter() {
 		enforcer := rbac.NewEnforcer(s.store)
 		r.Route("/{serviceName}", func(r chi.Router) {
 			r.Use(middleware.Authenticate(s.authSvc))
-			r.Use(middleware.RequireAccess(enforcer))
+			r.Use(middleware.RequireAccess(enforcer, s.store))
 			r.Use(middleware.ReadOnlyGuard(s.store))
 
 			tableHandler := handler.NewTableHandler(s.registry, s.store)

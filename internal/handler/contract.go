@@ -9,6 +9,7 @@ import (
 	"github.com/faucetdb/faucet/internal/config"
 	"github.com/faucetdb/faucet/internal/connector"
 	"github.com/faucetdb/faucet/internal/contract"
+	"github.com/faucetdb/faucet/internal/query"
 )
 
 // ContractHandler manages schema contract locking operations.
@@ -29,7 +30,11 @@ func NewContractHandler(registry *connector.Registry, store *config.Store) *Cont
 // POST /api/v1/system/contract/{serviceName}/{tableName}
 func (h *ContractHandler) LockTable(w http.ResponseWriter, r *http.Request) {
 	serviceName := chi.URLParam(r, "serviceName")
-	tableName := chi.URLParam(r, "tableName")
+	tableName, err := h.canonicalTableName(r, serviceName, chi.URLParam(r, "tableName"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid table name")
+		return
+	}
 
 	conn, err := h.registry.Get(serviceName)
 	if err != nil {
@@ -90,7 +95,11 @@ func (h *ContractHandler) LockService(w http.ResponseWriter, r *http.Request) {
 // DELETE /api/v1/system/contract/{serviceName}/{tableName}
 func (h *ContractHandler) UnlockTable(w http.ResponseWriter, r *http.Request) {
 	serviceName := chi.URLParam(r, "serviceName")
-	tableName := chi.URLParam(r, "tableName")
+	tableName, err := h.canonicalTableName(r, serviceName, chi.URLParam(r, "tableName"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid table name")
+		return
+	}
 
 	if err := h.store.DeleteContract(r.Context(), serviceName, tableName); err != nil {
 		if err == config.ErrNotFound {
@@ -145,7 +154,11 @@ func (h *ContractHandler) ListContracts(w http.ResponseWriter, r *http.Request) 
 // GET /api/v1/system/contract/{serviceName}/{tableName}
 func (h *ContractHandler) GetContract(w http.ResponseWriter, r *http.Request) {
 	serviceName := chi.URLParam(r, "serviceName")
-	tableName := chi.URLParam(r, "tableName")
+	tableName, err := h.canonicalTableName(r, serviceName, chi.URLParam(r, "tableName"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid table name")
+		return
+	}
 
 	c, err := h.store.GetContract(r.Context(), serviceName, tableName)
 	if err != nil {
@@ -224,7 +237,11 @@ func (h *ContractHandler) DiffService(w http.ResponseWriter, r *http.Request) {
 // POST /api/v1/system/contract/{serviceName}/{tableName}/promote
 func (h *ContractHandler) PromoteTable(w http.ResponseWriter, r *http.Request) {
 	serviceName := chi.URLParam(r, "serviceName")
-	tableName := chi.URLParam(r, "tableName")
+	tableName, err := h.canonicalTableName(r, serviceName, chi.URLParam(r, "tableName"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid table name")
+		return
+	}
 
 	conn, err := h.registry.Get(serviceName)
 	if err != nil {
@@ -248,10 +265,18 @@ func (h *ContractHandler) PromoteTable(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"success":    true,
-		"message":    "Contract promoted to current schema",
+		"success":     true,
+		"message":     "Contract promoted to current schema",
 		"promoted_at": time.Now().UTC(),
 	})
+}
+
+func (h *ContractHandler) canonicalTableName(r *http.Request, serviceName, input string) (string, error) {
+	svc, err := h.store.GetServiceByName(r.Context(), serviceName)
+	if err != nil {
+		return "", err
+	}
+	return query.NormalizeSchemaTableName(input, svc.Driver, svc.Schema)
 }
 
 // SetLockMode updates the schema_lock mode for a service.

@@ -30,7 +30,10 @@ type SystemHandler struct {
 	registry *connector.Registry
 
 	// Version is the running Faucet version, reported by Info and MCPInfo.
-	Version string
+	Version   string
+	Commit    string
+	BuildTime string
+	StartedAt time.Time
 }
 
 // NewSystemHandler creates a new SystemHandler.
@@ -646,9 +649,17 @@ func sqliteFileExists(dsn string) error {
 // Info returns server details the admin UI shows: version and drivers.
 // GET /api/v1/system/info
 func (h *SystemHandler) Info(w http.ResponseWriter, r *http.Request) {
+	buildID := h.Commit
+	if h.BuildTime != "" {
+		buildID += "@" + h.BuildTime
+	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"version": h.version(),
-		"drivers": h.registry.Drivers(),
+		"version":    h.version(),
+		"commit":     h.Commit,
+		"build_id":   buildID,
+		"built":      h.BuildTime,
+		"started_at": h.StartedAt,
+		"drivers":    h.registry.Drivers(),
 	})
 }
 

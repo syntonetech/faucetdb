@@ -519,16 +519,16 @@ func (s *MCPServer) handleDescribeTables(ctx context.Context, request mcp.CallTo
 	}
 	items := make([]item, len(names))
 	permitted := make([]bool, len(names))
+	canonicalNames := make([]string, len(names))
 	hasPermitted := false
 	for i, name := range names {
 		items[i] = item{Name: name, Status: "not_found_or_forbidden"}
-		if query.ValidateIdentifier(name) != nil {
-			continue
-		}
-		if denied := s.authorize(ctx, service, "_schema/"+name, model.VerbGet); denied != nil {
+		canonical, denied := s.authorizeObject(ctx, service, name, "_schema/", model.VerbGet)
+		if denied != nil {
 			continue
 		}
 		permitted[i] = true
+		canonicalNames[i] = canonical
 		hasPermitted = true
 	}
 	if !hasPermitted {
@@ -542,7 +542,7 @@ func (s *MCPServer) handleDescribeTables(ctx context.Context, request mcp.CallTo
 		if !permitted[i] {
 			continue
 		}
-		table, e := conn.IntrospectTable(ctx, name)
+		table, e := conn.IntrospectTable(ctx, canonicalNames[i])
 		if e != nil {
 			continue
 		}
@@ -568,11 +568,8 @@ func (s *MCPServer) handleDescribeTable(
 	if err != nil {
 		return toolError("%v", err)
 	}
-	if err := query.ValidateIdentifier(tableName); err != nil {
-		return toolError("Invalid table name %q: %v", tableName, err)
-	}
-
-	if denied := s.authorize(ctx, serviceName, "_schema/"+tableName, model.VerbGet); denied != nil {
+	canonicalTable, denied := s.authorizeObject(ctx, serviceName, tableName, "_schema/", model.VerbGet)
+	if denied != nil {
 		return denied, nil
 	}
 
@@ -581,7 +578,7 @@ func (s *MCPServer) handleDescribeTable(
 		return toolError("%s", s.serviceUnavailable(ctx, serviceName))
 	}
 
-	table, err := conn.IntrospectTable(ctx, tableName)
+	table, err := conn.IntrospectTable(ctx, canonicalTable)
 	if err != nil {
 		return toolError("Table is unavailable or not found")
 	}
@@ -646,11 +643,8 @@ func (s *MCPServer) handleQuery(
 	if err != nil {
 		return toolError("%v", err)
 	}
-	if err := query.ValidateIdentifier(tableName); err != nil {
-		return toolError("Invalid table name %q: %v", tableName, err)
-	}
-
-	if denied := s.authorize(ctx, serviceName, "_table/"+tableName, model.VerbGet); denied != nil {
+	canonicalTable, denied := s.authorizeObject(ctx, serviceName, tableName, "_table/", model.VerbGet)
+	if denied != nil {
 		return denied, nil
 	}
 
@@ -675,7 +669,7 @@ func (s *MCPServer) handleQuery(
 	if len(fields) > 0 {
 		projection, err = query.ParseProjection(strings.Join(fields, ","))
 		if err != nil {
-			tableSchema, _ := conn.IntrospectTable(ctx, tableName)
+			tableSchema, _ := conn.IntrospectTable(ctx, canonicalTable)
 			var colNames []string
 			if tableSchema != nil {
 				for _, c := range tableSchema.Columns {
@@ -685,7 +679,7 @@ func (s *MCPServer) handleQuery(
 			return toolError("Invalid fields: %v\n\nAvailable columns: %v", err, colNames)
 		}
 	} else {
-		meta, metaErr := conn.IntrospectTable(ctx, tableName)
+		meta, metaErr := conn.IntrospectTable(ctx, canonicalTable)
 		if metaErr != nil {
 			return toolError("Unable to safely determine the table projection")
 		}
@@ -748,7 +742,7 @@ func (s *MCPServer) handleQuery(
 
 	// Build and execute the query.
 	selectReq := connector.SelectRequest{
-		Table:      tableName,
+		Table:      canonicalTable,
 		Fields:     defaultFields,
 		Projection: projection,
 		Filter:     filterSQL,
@@ -835,11 +829,8 @@ func (s *MCPServer) handleInsert(
 	if err != nil {
 		return toolError("%v", err)
 	}
-	if err := query.ValidateIdentifier(tableName); err != nil {
-		return toolError("Invalid table name %q: %v", tableName, err)
-	}
-
-	if denied := s.authorize(ctx, serviceName, "_table/"+tableName, model.VerbPost); denied != nil {
+	canonicalTable, denied := s.authorizeObject(ctx, serviceName, tableName, "_table/", model.VerbPost)
+	if denied != nil {
 		return denied, nil
 	}
 
@@ -859,7 +850,7 @@ func (s *MCPServer) handleInsert(
 	}
 
 	insertReq := connector.InsertRequest{
-		Table:   tableName,
+		Table:   canonicalTable,
 		Records: records,
 	}
 
@@ -931,10 +922,8 @@ func (s *MCPServer) handleUpdate(
 	if err != nil {
 		return toolError("%v", err)
 	}
-	if err := query.ValidateIdentifier(tableName); err != nil {
-		return toolError("Invalid table name %q: %v", tableName, err)
-	}
-	if denied := s.authorize(ctx, serviceName, "_table/"+tableName, model.VerbPatch); denied != nil {
+	canonicalTable, denied := s.authorizeObject(ctx, serviceName, tableName, "_table/", model.VerbPatch)
+	if denied != nil {
 		return denied, nil
 	}
 	if _, denied := s.writableService(ctx, serviceName, "Update operations are not permitted."); denied != nil {
@@ -977,7 +966,7 @@ func (s *MCPServer) handleUpdate(
 	}
 
 	updateReq := connector.UpdateRequest{
-		Table:      tableName,
+		Table:      canonicalTable,
 		Record:     record,
 		Filter:     filterSQL,
 		FilterArgs: filterParams,
@@ -1041,10 +1030,8 @@ func (s *MCPServer) handleDelete(
 	if err != nil {
 		return toolError("%v", err)
 	}
-	if err := query.ValidateIdentifier(tableName); err != nil {
-		return toolError("Invalid table name %q: %v", tableName, err)
-	}
-	if denied := s.authorize(ctx, serviceName, "_table/"+tableName, model.VerbDelete); denied != nil {
+	canonicalTable, denied := s.authorizeObject(ctx, serviceName, tableName, "_table/", model.VerbDelete)
+	if denied != nil {
 		return denied, nil
 	}
 	if _, denied := s.writableService(ctx, serviceName, "Delete operations are not permitted."); denied != nil {
@@ -1079,7 +1066,7 @@ func (s *MCPServer) handleDelete(
 	}
 
 	deleteReq := connector.DeleteRequest{
-		Table:      tableName,
+		Table:      canonicalTable,
 		Filter:     filterSQL,
 		FilterArgs: filterParams,
 	}

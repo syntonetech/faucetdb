@@ -372,6 +372,9 @@ func runServe(host string, port int, noUI, dev bool) error {
 		EnableUI:          !noUI,
 		MaxBodySize:       viper.GetInt64("mcp.max_body_size"),
 		Version:           versionString(),
+		Commit:            appCommit,
+		BuildTime:         appBuildTime,
+		StartedAt:         time.Now().UTC(),
 	}
 
 	srv := server.New(srvCfg, registry, store, authSvc, logger)

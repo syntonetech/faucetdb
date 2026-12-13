@@ -59,7 +59,11 @@ func (h *TableHandler) QueryRecords(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 
 	serviceName := chi.URLParam(r, "serviceName")
-	tableName := chi.URLParam(r, "tableName")
+	tableName, err := normalizeTableName(r.Context(), h.store, serviceName, chi.URLParam(r, "tableName"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid table name")
+		return
+	}
 
 	conn, err := h.registry.Get(serviceName)
 	if err != nil {
@@ -258,7 +262,11 @@ func (h *TableHandler) CreateRecords(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 
 	serviceName := chi.URLParam(r, "serviceName")
-	tableName := chi.URLParam(r, "tableName")
+	tableName, err := normalizeTableName(r.Context(), h.store, serviceName, chi.URLParam(r, "tableName"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid table name")
+		return
+	}
 
 	conn, err := h.registry.Get(serviceName)
 	if err != nil {
@@ -465,7 +473,11 @@ func (h *TableHandler) ReplaceRecords(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 
 	serviceName := chi.URLParam(r, "serviceName")
-	tableName := chi.URLParam(r, "tableName")
+	tableName, err := normalizeTableName(r.Context(), h.store, serviceName, chi.URLParam(r, "tableName"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid table name")
+		return
+	}
 
 	conn, err := h.registry.Get(serviceName)
 	if err != nil {
@@ -607,7 +619,11 @@ func (h *TableHandler) UpdateRecords(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 
 	serviceName := chi.URLParam(r, "serviceName")
-	tableName := chi.URLParam(r, "tableName")
+	tableName, err := normalizeTableName(r.Context(), h.store, serviceName, chi.URLParam(r, "tableName"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid table name")
+		return
+	}
 
 	conn, err := h.registry.Get(serviceName)
 	if err != nil {
@@ -767,7 +783,11 @@ func (h *TableHandler) DeleteRecords(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 
 	serviceName := chi.URLParam(r, "serviceName")
-	tableName := chi.URLParam(r, "tableName")
+	tableName, err := normalizeTableName(r.Context(), h.store, serviceName, chi.URLParam(r, "tableName"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid table name")
+		return
+	}
 
 	conn, err := h.registry.Get(serviceName)
 	if err != nil {

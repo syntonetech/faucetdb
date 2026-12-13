@@ -64,6 +64,47 @@ func TestValidateIdentifiers(t *testing.T) {
 	}
 }
 
+func TestNormalizeSchemaTableName(t *testing.T) {
+	tests := []struct {
+		name, driver, schema, want string
+		wantErr                    bool
+	}{
+		{"short mssql", "mssql", "dbo", "T_BD_MATERIAL", false},
+		{"mssql default schema", "mssql", "dbo", "dbo.T_BD_MATERIAL", false},
+		{"postgres default schema", "postgres", "public", "public.t_bd_account", false},
+		{"unicode table", "mssql", "dbo", "dbo.V_物料每日市场价格", false},
+		{"fallback schema", "postgres", "", "public.物料", false},
+		{"different schema", "postgres", "public", "private.users", true},
+		{"three part name", "mssql", "dbo", "db.dbo.users", true},
+		{"four part name", "mssql", "dbo", "server.db.dbo.users", true},
+		{"literal dot or delimited name", "mssql", "dbo", "[dbo].[users]", true},
+		{"quoted name", "postgres", "public", `"public"."users"`, true},
+		{"mysql qualified name", "mysql", "main", "main.users", true},
+		{"empty segment", "postgres", "public", "public.", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := NormalizeSchemaTableName(tt.want, tt.driver, tt.schema)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("NormalizeSchemaTableName(%q) = %q, want error", tt.want, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("NormalizeSchemaTableName(%q): %v", tt.want, err)
+			}
+			want := tt.want
+			if strings.Contains(want, ".") {
+				want = strings.Split(want, ".")[1]
+			}
+			if got != want {
+				t.Errorf("NormalizeSchemaTableName(%q) = %q, want %q", tt.want, got, want)
+			}
+		})
+	}
+}
+
 func TestSanitizeStringValue(t *testing.T) {
 	tests := []struct {
 		name    string

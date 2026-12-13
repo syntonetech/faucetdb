@@ -57,6 +57,46 @@ func ValidateIdentifiers(names []string) error {
 	return nil
 }
 
+// NormalizeSchemaTableName converts the optional schema.table spelling used by
+// SQL Server and PostgreSQL callers to Faucet's existing short table identity.
+// Only the configured schema is accepted, so the authorization identity stays
+// the same as for a short name and callers cannot expand their schema scope.
+// Delimited names and names containing literal dots are intentionally outside
+// this API's grammar; SQL identifiers are quoted later by the connector.
+func NormalizeSchemaTableName(name, driver, defaultSchema string) (string, error) {
+	parts := strings.Split(name, ".")
+	if len(parts) == 1 {
+		if err := ValidateIdentifier(parts[0]); err != nil {
+			return "", err
+		}
+		return parts[0], nil
+	}
+	if len(parts) != 2 {
+		return "", fmt.Errorf("only a short table name or schema.table is supported")
+	}
+	if driver != "mssql" && driver != "postgres" {
+		return "", fmt.Errorf("schema-qualified names are supported only for SQL Server and PostgreSQL")
+	}
+	if defaultSchema == "" {
+		switch driver {
+		case "mssql":
+			defaultSchema = "dbo"
+		case "postgres":
+			defaultSchema = "public"
+		}
+	}
+	if err := ValidateIdentifier(parts[0]); err != nil {
+		return "", fmt.Errorf("invalid schema name: %w", err)
+	}
+	if err := ValidateIdentifier(parts[1]); err != nil {
+		return "", fmt.Errorf("invalid table name: %w", err)
+	}
+	if defaultSchema == "" || parts[0] != defaultSchema {
+		return "", fmt.Errorf("only the configured schema %q is available", defaultSchema)
+	}
+	return parts[1], nil
+}
+
 // SanitizeStringValue removes null bytes and validates string length.
 // This is a secondary defense; parameterization is the primary protection.
 func SanitizeStringValue(val string, maxLen int) (string, error) {

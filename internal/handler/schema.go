@@ -65,7 +65,11 @@ func (h *SchemaHandler) ListTables(w http.ResponseWriter, r *http.Request) {
 // GET /api/v1/{serviceName}/_schema/{tableName}
 func (h *SchemaHandler) GetTableSchema(w http.ResponseWriter, r *http.Request) {
 	serviceName := chi.URLParam(r, "serviceName")
-	tableName := chi.URLParam(r, "tableName")
+	tableName, err := normalizeTableName(r.Context(), h.store, serviceName, chi.URLParam(r, "tableName"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid table name")
+		return
+	}
 
 	conn, err := h.registry.Get(serviceName)
 	if err != nil {
@@ -124,6 +128,11 @@ func (h *SchemaHandler) CreateTable(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Table name is required")
 		return
 	}
+	def.Name, err = normalizeTableName(r.Context(), h.store, serviceName, def.Name)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid table name")
+		return
+	}
 
 	if len(def.Columns) == 0 {
 		writeError(w, http.StatusBadRequest, "At least one column is required")
@@ -160,7 +169,11 @@ func (h *SchemaHandler) CreateTable(w http.ResponseWriter, r *http.Request) {
 // PUT /api/v1/{serviceName}/_schema/{tableName}
 func (h *SchemaHandler) AlterTable(w http.ResponseWriter, r *http.Request) {
 	serviceName := chi.URLParam(r, "serviceName")
-	tableName := chi.URLParam(r, "tableName")
+	tableName, err := normalizeTableName(r.Context(), h.store, serviceName, chi.URLParam(r, "tableName"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid table name")
+		return
+	}
 
 	conn, err := h.registry.Get(serviceName)
 	if err != nil {
@@ -261,7 +274,11 @@ func (h *SchemaHandler) AlterTable(w http.ResponseWriter, r *http.Request) {
 // DELETE /api/v1/{serviceName}/_schema/{tableName}
 func (h *SchemaHandler) DropTable(w http.ResponseWriter, r *http.Request) {
 	serviceName := chi.URLParam(r, "serviceName")
-	tableName := chi.URLParam(r, "tableName")
+	tableName, err := normalizeTableName(r.Context(), h.store, serviceName, chi.URLParam(r, "tableName"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid table name")
+		return
+	}
 
 	conn, err := h.registry.Get(serviceName)
 	if err != nil {

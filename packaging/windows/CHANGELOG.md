@@ -1,3 +1,18 @@
+# v0.1.15-syntone.6.2
+
+## Fixed and improved
+
+- Canonicalized short and configured-schema-qualified SQL Server/PostgreSQL names before object authorization and connector use; historical short-name RBAC rules remain effective.
+- Added bounded object-authorization aggregates and non-sensitive rejection/truncation categories to MCP audit records.
+- Exposed version, commit, build time, logical build ID, and process start time through the existing administrator-only system info API.
+- Retained mcp-go v1.7.0 protocol negotiation, legacy GET SSE heartbeat, and modern GET/DELETE 405 behavior.
+
+## Compatibility
+
+- No YAML keys or SQLite migrations were added. Existing Start.bat and web.config remain compatible. Schema-qualified calls accept only configured-default-schema schema.table; quoted identifiers, names containing literal dots, and cross-database names remain unsupported.
+
+---
+
 # v0.1.15-syntone.6
 
 ## Added and fixed

@@ -13,6 +13,7 @@ import (
 
 	"github.com/faucetdb/faucet/internal/config"
 	"github.com/faucetdb/faucet/internal/model"
+	"github.com/faucetdb/faucet/internal/query"
 	"github.com/faucetdb/faucet/internal/rbac"
 	"github.com/faucetdb/faucet/internal/service"
 )
@@ -150,7 +151,11 @@ func RequireAdmin() func(http.Handler) http.Handler {
 // Admin principals bypass the check. Requests are refused with 403 when the
 // role is missing, inactive, has no matching rule, or the rule's verb_mask
 // does not include the request method.
-func RequireAccess(enforcer *rbac.Enforcer) func(http.Handler) http.Handler {
+func RequireAccess(enforcer *rbac.Enforcer, stores ...*config.Store) func(http.Handler) http.Handler {
+	var store *config.Store
+	if len(stores) > 0 {
+		store = stores[0]
+	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			principal := GetPrincipal(r.Context())
@@ -159,13 +164,22 @@ func RequireAccess(enforcer *rbac.Enforcer) func(http.Handler) http.Handler {
 					"Authentication required. Provide X-API-Key header or Bearer token.", nil)
 				return
 			}
+			serviceName := chi.URLParam(r, "serviceName")
+			component := routeComponent(r)
+			if store != nil {
+				canonical, changed, err := canonicalizeRouteObject(r, store, enforcer, principal, serviceName, component)
+				if err != nil {
+					writeAuthError(w, http.StatusBadRequest, "Invalid table name", nil)
+					return
+				}
+				if changed {
+					component = canonical
+				}
+			}
 			if principal.IsAdmin {
 				next.ServeHTTP(w, r)
 				return
 			}
-
-			serviceName := chi.URLParam(r, "serviceName")
-			component := routeComponent(r)
 			verb, ok := rbac.VerbFromMethod(r.Method)
 			if !ok {
 				writeAuthError(w, http.StatusForbidden, "Method not permitted: "+r.Method, nil)
@@ -185,6 +199,31 @@ func RequireAccess(enforcer *rbac.Enforcer) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// canonicalizeRouteObject maps an explicitly configured default schema to the
+// short object identity used by legacy REST routes and RBAC rules. It runs only
+// for SQL Server and PostgreSQL and only after service-level visibility.
+func canonicalizeRouteObject(r *http.Request, store *config.Store, enforcer *rbac.Enforcer, principal *Principal, serviceName, component string) (string, bool, error) {
+	prefix, objectName, found := strings.Cut(component, "/")
+	if !found || (prefix != "_table" && prefix != "_schema") || !strings.Contains(objectName, ".") {
+		return component, false, nil
+	}
+	if !principal.IsAdmin {
+		role, err := enforcer.Role(r.Context(), principal)
+		if err != nil || !rbac.CanAccessService(role.Access, serviceName) {
+			return component, false, nil
+		}
+	}
+	svc, err := store.GetServiceByName(r.Context(), serviceName)
+	if err != nil {
+		return component, false, nil
+	}
+	canonical, err := query.NormalizeSchemaTableName(objectName, svc.Driver, svc.Schema)
+	if err != nil {
+		return "", false, err
+	}
+	return prefix + "/" + canonical, true, nil
 }
 
 // ReadOnlyGuard returns an HTTP middleware that rejects every non-GET/HEAD

@@ -13,12 +13,16 @@ import (
 var (
 	cfgFile       string
 	appVersion    string // set in Execute, used by serve for telemetry
+	appCommit     string
+	appBuildTime  string
 	configReadErr error
 )
 
 // Execute creates the root command tree and runs it.
 func Execute(version, commit, date string) error {
 	appVersion = version
+	appCommit = commit
+	appBuildTime = date
 	fmcp.Version = versionString()
 	rootCmd := newRootCmd(version, commit, date)
 	return rootCmd.Execute()

@@ -15,6 +15,7 @@ import (
 	"github.com/faucetdb/faucet/internal/config"
 	"github.com/faucetdb/faucet/internal/connector"
 	"github.com/faucetdb/faucet/internal/model"
+	"github.com/faucetdb/faucet/internal/query"
 	"github.com/faucetdb/faucet/internal/rbac"
 	"github.com/faucetdb/faucet/internal/server/middleware"
 )
@@ -139,6 +140,54 @@ func (s *MCPServer) authorize(ctx context.Context, service, component string, ve
 		return nil
 	}
 	return authorizationError(err)
+}
+
+// authorizeObject resolves a short or configured-schema-qualified table name
+// to the short identity used by existing RBAC rules. Service visibility is
+// checked before loading its configuration; no target database is touched.
+func (s *MCPServer) authorizeObject(ctx context.Context, serviceName, name, componentPrefix string, verb int) (string, *mcp.CallToolResult) {
+	if !strings.Contains(name, ".") {
+		if err := query.ValidateIdentifier(name); err != nil {
+			result, _ := toolError("Invalid table name %q: %v", name, err)
+			return "", result
+		}
+		if denied := s.authorize(ctx, serviceName, componentPrefix+name, verb); denied != nil {
+			return "", denied
+		}
+		return name, nil
+	}
+	services, err := s.visibleServices(ctx)
+	if err != nil {
+		return "", authorizationError(err)
+	}
+	visible := false
+	for _, svc := range services {
+		if svc.Name == serviceName && svc.IsActive {
+			visible = true
+			break
+		}
+	}
+	if !visible {
+		if denied := s.authorize(ctx, serviceName, componentPrefix+name, verb); denied != nil {
+			return "", denied
+		}
+		result, _ := toolError("%s", s.serviceUnavailable(ctx, serviceName))
+		return "", result
+	}
+	svc, err := s.store.GetServiceByName(ctx, serviceName)
+	if err != nil {
+		result, _ := toolError("%s", s.serviceUnavailable(ctx, serviceName))
+		return "", result
+	}
+	tableName, err := query.NormalizeSchemaTableName(name, svc.Driver, svc.Schema)
+	if err != nil {
+		result, _ := toolError("Invalid table name %q: %v", name, err)
+		return "", result
+	}
+	if denied := s.authorize(ctx, serviceName, componentPrefix+tableName, verb); denied != nil {
+		return "", denied
+	}
+	return tableName, nil
 }
 
 // authorizationError converts an error returned by the rbac package into a

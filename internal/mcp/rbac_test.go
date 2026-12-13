@@ -365,6 +365,49 @@ func TestMCPMetadataSearchAndBatchDescribeAuthorization(t *testing.T) {
 	expectToolError(t, "between 1 and 20")(s.handleDescribeTables(env.ctxFor(t, "readonly"), callReq(map[string]interface{}{"service": rbacTestService, "tables": tooMany})))
 }
 
+func TestMCPDefaultSchemaQualifiedNameUsesExistingRBACIdentity(t *testing.T) {
+	env := newRBACTestEnv(t)
+	svc, err := env.store.GetServiceByName(context.Background(), rbacTestService)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Driver, svc.Schema = "mssql", "dbo"
+	if err := env.store.UpdateService(context.Background(), svc); err != nil {
+		t.Fatal(err)
+	}
+	env.createRole(t, "qualified_users", true, []model.RoleAccess{
+		{ServiceName: rbacTestService, Component: "_table/users", VerbMask: model.VerbGet},
+		{ServiceName: rbacTestService, Component: "_schema/users", VerbMask: model.VerbGet},
+	})
+	ctx := env.ctxFor(t, "qualified_users")
+
+	for _, name := range []string{"users", "dbo.users"} {
+		res, err := env.srv.handleDescribeTable(ctx, callReq(map[string]interface{}{"service": rbacTestService, "table": name}))
+		expectOK(t)(res, err)
+		if !strings.Contains(resultText(t, res), `"name": "users"`) {
+			t.Fatalf("describe %q returned unexpected identity: %s", name, resultText(t, res))
+		}
+		res, err = env.srv.handleQuery(ctx, callReq(map[string]interface{}{"service": rbacTestService, "table": name, "limit": 1}))
+		expectOK(t)(res, err)
+	}
+
+	for _, name := range []string{"private.users", "otherdb.dbo.users", "server.db.dbo.users", `dbo.[users]`} {
+		res, err := env.srv.handleQuery(ctx, callReq(map[string]interface{}{"service": rbacTestService, "table": name}))
+		if err != nil || res == nil || !res.IsError {
+			t.Fatalf("query %q should be rejected before connector use: result=%v err=%v", name, res, err)
+		}
+	}
+
+	batch, err := env.srv.handleDescribeTables(ctx, callReq(map[string]interface{}{
+		"service": rbacTestService, "tables": []interface{}{"dbo.users", "dbo.orders"},
+	}))
+	expectOK(t)(batch, err)
+	text := resultText(t, batch)
+	if !strings.Contains(text, `"table": "dbo.users"`) || !strings.Contains(text, `"table": "dbo.orders"`) || !strings.Contains(text, `"status": "not_found_or_forbidden"`) {
+		t.Fatalf("qualified batch did not preserve per-object RBAC: %s", text)
+	}
+}
+
 func TestMCPListColumnsRequiresSchemaObjectPermission(t *testing.T) {
 	env := newRBACTestEnv(t)
 	env.createRole(t, "table_catalog_only", true, []model.RoleAccess{
