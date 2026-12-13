@@ -357,7 +357,9 @@ func (s *MCPServer) handleListTables(
 	include := optionalBool(request, "include_columns", false)
 	for _, o := range page {
 		it := item{Schema: o.Schema, Name: o.Name, Type: o.Type}
-		if include {
+		// Column summaries use the same object-level schema permission as a
+		// direct describe call. Listing permission alone must not reveal them.
+		if include && s.authorize(ctx, serviceName, "_schema/"+o.Name, model.VerbGet) == nil {
 			if t, e := conn.IntrospectTable(ctx, o.Name); e == nil {
 				it.Columns = t.Columns
 			}
@@ -717,7 +719,7 @@ func (s *MCPServer) handleQuery(
 		phFunc := func(index int) string {
 			return conn.ParameterPlaceholder(index)
 		}
-		parsed, err := query.ParseFilter(filterStr, phFunc, 1)
+		parsed, err := query.ParseFilterQuoted(filterStr, phFunc, 1, conn.QuoteIdentifier)
 		if err != nil {
 			return toolError("Invalid filter expression: %v\n\n"+
 				"Filter syntax: column op value\n"+
@@ -962,7 +964,7 @@ func (s *MCPServer) handleUpdate(
 	phFunc := func(index int) string {
 		return conn.ParameterPlaceholder(index)
 	}
-	parsed, err := query.ParseFilter(filterStr, phFunc, numSetCols+1)
+	parsed, err := query.ParseFilterQuoted(filterStr, phFunc, numSetCols+1, conn.QuoteIdentifier)
 	if err != nil {
 		return toolError("Invalid filter expression: %v", err)
 	}
@@ -1064,7 +1066,7 @@ func (s *MCPServer) handleDelete(
 	phFunc := func(index int) string {
 		return conn.ParameterPlaceholder(index)
 	}
-	parsed, err := query.ParseFilter(filterStr, phFunc, 1)
+	parsed, err := query.ParseFilterQuoted(filterStr, phFunc, 1, conn.QuoteIdentifier)
 	if err != nil {
 		return toolError("Invalid filter expression: %v", err)
 	}

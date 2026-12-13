@@ -106,6 +106,20 @@ func TestParseProjection(t *testing.T) {
 	}
 }
 
+func TestParseProjectionUnicodeIdentifiers(t *testing.T) {
+	items, err := ParseProjection("物料名称, SUM(含税金额) AS 汇总金额")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []SelectItem{{Column: "物料名称"}, {Func: "SUM", Column: "含税金额", Alias: "汇总金额"}}
+	if !reflect.DeepEqual(items, want) {
+		t.Fatalf("ParseProjection() = %#v, want %#v", items, want)
+	}
+	if got := BuildProjection(items, SQLServerQuote); got != "[物料名称], SUM([含税金额]) AS [汇总金额]" {
+		t.Fatalf("BuildProjection() = %q", got)
+	}
+}
+
 func TestValidateGroupedProjection(t *testing.T) {
 	tests := []struct {
 		name    string

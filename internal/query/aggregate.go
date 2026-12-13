@@ -22,7 +22,7 @@ var aggregateFuncs = map[string]bool{
 // "SUM(amount)", "COUNT(*)", or "AVG(price) AS avg_price".
 // Submatches: 1 = function name, 2 = column or "*", 3 = optional alias.
 var aggregateRegex = regexp.MustCompile(
-	`(?i)^([a-z]+)\(\s*(\*|[a-z_][a-z0-9_]*)\s*\)(?:\s+as\s+([a-z_][a-z0-9_]*))?$`,
+	`(?i)^([a-z]+)\(\s*(\*|[\p{L}_][\p{L}\p{N}\p{M}_]*)\s*\)(?:\s+as\s+([\p{L}_][\p{L}\p{N}\p{M}_]*))?$`,
 )
 
 // SelectItem is one entry in a SELECT projection. A plain column has an empty

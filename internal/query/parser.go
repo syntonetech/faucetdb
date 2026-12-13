@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // ---------------------------------------------------------------------------
@@ -52,6 +53,13 @@ type ParsedFilter struct {
 //
 // Returns nil, nil for an empty filter string.
 func ParseFilter(filter string, ph PlaceholderFunc, startIndex int) (*ParsedFilter, error) {
+	return ParseFilterQuoted(filter, ph, startIndex, nil)
+}
+
+// ParseFilterQuoted parses a filter like ParseFilter, but renders every
+// validated column reference with the caller's dialect-specific identifier
+// quoting function. Values remain parameterized.
+func ParseFilterQuoted(filter string, ph PlaceholderFunc, startIndex int, quoteFn func(string) string) (*ParsedFilter, error) {
 	filter = strings.TrimSpace(filter)
 	if filter == "" {
 		return nil, nil
@@ -73,6 +81,7 @@ func ParseFilter(filter string, ph PlaceholderFunc, startIndex int) (*ParsedFilt
 		pos:       0,
 		ph:        ph,
 		nextIndex: startIndex,
+		quoteFn:   quoteFn,
 	}
 
 	node, err := p.parseExpression()
@@ -153,8 +162,9 @@ func tokenize(input string) ([]token, error) {
 
 	for i < n {
 		// Skip whitespace.
-		if unicode.IsSpace(rune(input[i])) {
-			i++
+		current, width := utf8.DecodeRuneInString(input[i:])
+		if unicode.IsSpace(current) {
+			i += width
 			continue
 		}
 
@@ -269,10 +279,15 @@ func tokenize(input string) ([]token, error) {
 		}
 
 		// Identifier or keyword.
-		if ch == '_' || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') {
+		if ch == '_' || unicode.IsLetter(current) {
 			start := i
-			for i < n && (input[i] == '_' || (input[i] >= 'a' && input[i] <= 'z') || (input[i] >= 'A' && input[i] <= 'Z') || (input[i] >= '0' && input[i] <= '9') || input[i] == '.') {
-				i++
+			for i < n {
+				r, runeWidth := utf8.DecodeRuneInString(input[i:])
+				if r == '_' || r == '.' || unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r) {
+					i += runeWidth
+					continue
+				}
+				break
 			}
 			word := input[start:i]
 			upper := strings.ToUpper(word)
@@ -306,6 +321,7 @@ type parser struct {
 	pos       int
 	ph        PlaceholderFunc
 	nextIndex int // Next placeholder index (1-based).
+	quoteFn   func(string) string
 }
 
 // peek returns the current token without advancing, or nil if at EOF.
@@ -481,6 +497,13 @@ func (p *parser) parseComparison() (*parseResult, error) {
 	}
 
 	col := colTok.value
+	if p.quoteFn != nil {
+		parts := strings.Split(col, ".")
+		for i := range parts {
+			parts[i] = p.quoteFn(parts[i])
+		}
+		col = strings.Join(parts, ".")
+	}
 
 	// Look at the next token to determine the operator.
 	opTok := p.peek()

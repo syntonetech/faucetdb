@@ -365,6 +365,46 @@ func TestMCPMetadataSearchAndBatchDescribeAuthorization(t *testing.T) {
 	expectToolError(t, "between 1 and 20")(s.handleDescribeTables(env.ctxFor(t, "readonly"), callReq(map[string]interface{}{"service": rbacTestService, "tables": tooMany})))
 }
 
+func TestMCPListColumnsRequiresSchemaObjectPermission(t *testing.T) {
+	env := newRBACTestEnv(t)
+	env.createRole(t, "table_catalog_only", true, []model.RoleAccess{
+		{ServiceName: rbacTestService, Component: "_table", VerbMask: model.VerbGet},
+		{ServiceName: rbacTestService, Component: "_table/users", VerbMask: model.VerbGet},
+	})
+	res, err := env.srv.handleListTables(env.ctxFor(t, "table_catalog_only"), callReq(map[string]interface{}{
+		"service": rbacTestService, "search": "users", "include_columns": true,
+	}))
+	expectOK(t)(res, err)
+	text := resultText(t, res)
+	if strings.Contains(text, `"columns"`) || strings.Contains(text, "email") {
+		t.Fatalf("table-only permission leaked column metadata: %s", text)
+	}
+}
+
+func TestMCPUnicodeIdentifierQueryAndRBAC(t *testing.T) {
+	env := newRBACTestEnv(t)
+	conn, _ := env.registry.Get(rbacTestService)
+	if _, err := conn.DB().ExecContext(context.Background(), `CREATE TABLE "物料" ("物料名称" TEXT NOT NULL); INSERT INTO "物料" VALUES ('螺丝')`); err != nil {
+		t.Fatal(err)
+	}
+	env.createRole(t, "unicode_material", true, []model.RoleAccess{
+		{ServiceName: rbacTestService, Component: "_table/物料", VerbMask: model.VerbGet},
+		{ServiceName: rbacTestService, Component: "_schema/物料", VerbMask: model.VerbGet},
+	})
+	ctx := env.ctxFor(t, "unicode_material")
+	res, err := env.srv.handleQuery(ctx, callReq(map[string]interface{}{
+		"service": rbacTestService, "table": "物料", "fields": []interface{}{"物料名称"}, "filter": "物料名称 = '螺丝'", "limit": 1,
+	}))
+	expectOK(t)(res, err)
+	if text := resultText(t, res); !strings.Contains(text, "螺丝") {
+		t.Fatalf("Unicode table/column query did not return expected row: %s", text)
+	}
+	denied, err := env.srv.handleQuery(ctx, callReq(map[string]interface{}{
+		"service": rbacTestService, "table": "物料副本", "limit": 1,
+	}))
+	expectForbidden(t)(denied, err)
+}
+
 func TestMCPRBAC_DeniedPrincipals(t *testing.T) {
 	env := newRBACTestEnv(t)
 

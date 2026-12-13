@@ -896,3 +896,21 @@ func TestParseFilterQualifiedColumn(t *testing.T) {
 		})
 	}
 }
+
+func TestParseFilterUnicodeIdentifierUsesDialectQuotes(t *testing.T) {
+	result, err := ParseFilterQuoted("物料名称 = '螺丝'", DollarPlaceholder, 1, SQLServerQuote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.SQL != "[物料名称] = $1" || len(result.Params) != 1 || result.Params[0] != "螺丝" {
+		t.Fatalf("unexpected quoted filter: %#v", result)
+	}
+
+	result, err = ParseFilterQuoted("dbo.物料名称 = '螺丝'", DollarPlaceholder, 1, PostgresQuote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.SQL != `"dbo"."物料名称" = $1` {
+		t.Fatalf("unexpected qualified filter SQL %q", result.SQL)
+	}
+}

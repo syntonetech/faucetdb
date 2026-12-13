@@ -5,13 +5,10 @@ package query
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
-
-// identifierRegex validates SQL identifiers (column names, table names).
-// Must start with a letter or underscore, followed by alphanumeric or underscore.
-var identifierRegex = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
 
 // sqlReservedWords contains SQL keywords that cannot be used as identifiers.
 // This is a defense-in-depth measure; parameterization handles most injection,
@@ -32,11 +29,17 @@ func ValidateIdentifier(name string) error {
 	if len(name) == 0 {
 		return fmt.Errorf("identifier cannot be empty")
 	}
-	if len(name) > 128 {
+	if utf8.RuneCountInString(name) > 128 {
 		return fmt.Errorf("identifier too long (max 128 chars): %q", name)
 	}
-	if !identifierRegex.MatchString(name) {
-		return fmt.Errorf("invalid identifier %q: must match [a-zA-Z_][a-zA-Z0-9_]*", name)
+	for i, r := range name {
+		valid := r == '_' || unicode.IsLetter(r)
+		if i > 0 {
+			valid = valid || unicode.IsDigit(r) || unicode.IsMark(r)
+		}
+		if !valid {
+			return fmt.Errorf("invalid identifier %q: only Unicode letters, digits, combining marks, and underscore are allowed", name)
+		}
 	}
 	if sqlReservedWords[strings.ToUpper(name)] {
 		return fmt.Errorf("identifier %q is a SQL reserved word", name)

@@ -111,7 +111,7 @@ func (h *TableHandler) QueryRecords(w http.ResponseWriter, r *http.Request) {
 		phFunc := func(index int) string {
 			return conn.ParameterPlaceholder(index)
 		}
-		parsed, err := query.ParseFilter(filterStr, phFunc, 1)
+		parsed, err := query.ParseFilterQuoted(filterStr, phFunc, 1, conn.QuoteIdentifier)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "Invalid filter: "+err.Error())
 			return
@@ -648,7 +648,7 @@ func (h *TableHandler) UpdateRecords(w http.ResponseWriter, r *http.Request) {
 		phFunc := func(index int) string {
 			return conn.ParameterPlaceholder(index)
 		}
-		parsed, err := query.ParseFilter(filterStr, phFunc, numSetCols+1)
+		parsed, err := query.ParseFilterQuoted(filterStr, phFunc, numSetCols+1, conn.QuoteIdentifier)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "Invalid filter: "+err.Error())
 			return
@@ -782,7 +782,7 @@ func (h *TableHandler) DeleteRecords(w http.ResponseWriter, r *http.Request) {
 		phFunc := func(index int) string {
 			return conn.ParameterPlaceholder(index)
 		}
-		parsed, err := query.ParseFilter(filterStr, phFunc, 1)
+		parsed, err := query.ParseFilterQuoted(filterStr, phFunc, 1, conn.QuoteIdentifier)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "Invalid filter: "+err.Error())
 			return

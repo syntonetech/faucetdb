@@ -91,13 +91,13 @@ func (c *PostgresConnector) IntrospectSchema(ctx context.Context) (*model.Schema
 	}
 
 	// Fetch primary keys
-	pks, err := c.fetchPrimaryKeys(ctx)
+	pks, err := c.fetchPrimaryKeys(ctx, "")
 	if err != nil {
 		return nil, fmt.Errorf("introspect primary keys: %w", err)
 	}
 
 	// Fetch foreign keys
-	fks, err := c.fetchForeignKeys(ctx)
+	fks, err := c.fetchForeignKeys(ctx, "")
 	if err != nil {
 		return nil, fmt.Errorf("introspect foreign keys: %w", err)
 	}
@@ -256,17 +256,8 @@ func (c *PostgresConnector) IntrospectTable(ctx context.Context, tableName strin
 	}
 
 	// Fetch primary keys for this table
-	const pkQuery = `SELECT kcu.table_name, kcu.column_name
-		FROM information_schema.table_constraints tc
-		JOIN information_schema.key_column_usage kcu
-			ON tc.constraint_name = kcu.constraint_name
-			AND tc.table_schema = kcu.table_schema
-		WHERE tc.constraint_type = 'PRIMARY KEY'
-			AND tc.table_schema = $1
-			AND tc.table_name = $2`
-
-	var pks []pkRow
-	if err := c.db.SelectContext(ctx, &pks, pkQuery, c.schemaName, tableName); err != nil {
+	pks, err := c.fetchPrimaryKeys(ctx, tableName)
+	if err != nil {
 		return nil, fmt.Errorf("introspect primary keys for %q: %w", tableName, err)
 	}
 
@@ -277,34 +268,10 @@ func (c *PostgresConnector) IntrospectTable(ctx context.Context, tableName strin
 		pkCols = append(pkCols, pk.ColumnName)
 	}
 
-	// Fetch foreign keys for this table
-	const fkQuery = `SELECT
-			tc.constraint_name,
-			kcu.ordinal_position AS position,
-			tc.table_name,
-			kcu.column_name,
-			ccu.table_name AS referenced_table,
-			ccu.column_name AS referenced_column,
-			rc.delete_rule,
-			rc.update_rule
-		FROM information_schema.table_constraints tc
-		JOIN information_schema.key_column_usage kcu
-			ON tc.constraint_name = kcu.constraint_name
-			AND tc.table_schema = kcu.table_schema
-		JOIN information_schema.constraint_column_usage ccu
-			ON tc.constraint_name = ccu.constraint_name
-			AND tc.constraint_schema = ccu.constraint_schema
-			AND kcu.position_in_unique_constraint = ccu.ordinal_position
-		JOIN information_schema.referential_constraints rc
-			ON tc.constraint_name = rc.constraint_name
-			AND tc.constraint_schema = rc.constraint_schema
-		WHERE tc.constraint_type = 'FOREIGN KEY'
-			AND tc.table_schema = $1
-			AND tc.table_name = $2
-		ORDER BY tc.constraint_name, kcu.ordinal_position`
-
-	var fks []fkRow
-	if err := c.db.SelectContext(ctx, &fks, fkQuery, c.schemaName, tableName); err != nil {
+	// Fetch foreign keys from pg_catalog. information_schema.constraint_column_usage
+	// does not expose ordinal_position, so the old join failed on PostgreSQL.
+	fks, err := c.fetchForeignKeys(ctx, tableName)
+	if err != nil {
 		return nil, fmt.Errorf("introspect foreign keys for %q: %w", tableName, err)
 	}
 
@@ -460,49 +427,45 @@ func (c *PostgresConnector) fetchColumns(ctx context.Context, tableName string) 
 	return rows, nil
 }
 
-func (c *PostgresConnector) fetchPrimaryKeys(ctx context.Context) ([]pkRow, error) {
-	const query = `SELECT kcu.table_name, kcu.column_name
-		FROM information_schema.table_constraints tc
-		JOIN information_schema.key_column_usage kcu
-			ON tc.constraint_name = kcu.constraint_name
-			AND tc.table_schema = kcu.table_schema
-		WHERE tc.constraint_type = 'PRIMARY KEY'
-			AND tc.table_schema = $1`
+func (c *PostgresConnector) fetchPrimaryKeys(ctx context.Context, tableName string) ([]pkRow, error) {
+	const query = `SELECT tbl.relname AS table_name, att.attname AS column_name
+		FROM pg_constraint con
+		JOIN pg_class tbl ON tbl.oid=con.conrelid
+		JOIN pg_namespace ns ON ns.oid=tbl.relnamespace
+		JOIN LATERAL unnest(con.conkey) WITH ORDINALITY AS key(attnum, position) ON true
+		JOIN pg_attribute att ON att.attrelid=tbl.oid AND att.attnum=key.attnum
+		WHERE con.contype='p' AND ns.nspname=$1 AND ($2='' OR tbl.relname=$2)
+		ORDER BY tbl.relname, key.position`
 
 	var rows []pkRow
-	if err := c.db.SelectContext(ctx, &rows, query, c.schemaName); err != nil {
+	if err := c.db.SelectContext(ctx, &rows, query, c.schemaName, tableName); err != nil {
 		return nil, err
 	}
 	return rows, nil
 }
 
-func (c *PostgresConnector) fetchForeignKeys(ctx context.Context) ([]fkRow, error) {
-	const query = `SELECT
-			tc.constraint_name,
-			kcu.ordinal_position AS position,
-			tc.table_name,
-			kcu.column_name,
-			ccu.table_name AS referenced_table,
-			ccu.column_name AS referenced_column,
-			rc.delete_rule,
-			rc.update_rule
-		FROM information_schema.table_constraints tc
-		JOIN information_schema.key_column_usage kcu
-			ON tc.constraint_name = kcu.constraint_name
-			AND tc.table_schema = kcu.table_schema
-		JOIN information_schema.constraint_column_usage ccu
-			ON tc.constraint_name = ccu.constraint_name
-			AND tc.constraint_schema = ccu.constraint_schema
-			AND kcu.position_in_unique_constraint = ccu.ordinal_position
-		JOIN information_schema.referential_constraints rc
-			ON tc.constraint_name = rc.constraint_name
-			AND tc.constraint_schema = rc.constraint_schema
-		WHERE tc.constraint_type = 'FOREIGN KEY'
-			AND tc.table_schema = $1
-		ORDER BY tc.table_name, tc.constraint_name, kcu.ordinal_position`
+func (c *PostgresConnector) fetchForeignKeys(ctx context.Context, tableName string) ([]fkRow, error) {
+	const query = `SELECT con.conname AS constraint_name,
+			fk.position,
+			tbl.relname AS table_name,
+			fkcol.attname AS column_name,
+			ref.relname AS referenced_table,
+			refcol.attname AS referenced_column,
+			CASE con.confdeltype WHEN 'r' THEN 'RESTRICT' WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL' WHEN 'd' THEN 'SET DEFAULT' ELSE 'NO ACTION' END AS delete_rule,
+			CASE con.confupdtype WHEN 'r' THEN 'RESTRICT' WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL' WHEN 'd' THEN 'SET DEFAULT' ELSE 'NO ACTION' END AS update_rule
+		FROM pg_constraint con
+		JOIN pg_class tbl ON tbl.oid=con.conrelid
+		JOIN pg_namespace ns ON ns.oid=tbl.relnamespace
+		JOIN pg_class ref ON ref.oid=con.confrelid
+		JOIN LATERAL unnest(con.conkey) WITH ORDINALITY AS fk(attnum, position) ON true
+		JOIN LATERAL unnest(con.confkey) WITH ORDINALITY AS referenced(attnum, position) ON referenced.position=fk.position
+		JOIN pg_attribute fkcol ON fkcol.attrelid=tbl.oid AND fkcol.attnum=fk.attnum
+		JOIN pg_attribute refcol ON refcol.attrelid=ref.oid AND refcol.attnum=referenced.attnum
+		WHERE con.contype='f' AND ns.nspname=$1 AND ($2='' OR tbl.relname=$2)
+		ORDER BY tbl.relname, con.conname, fk.position`
 
 	var rows []fkRow
-	if err := c.db.SelectContext(ctx, &rows, query, c.schemaName); err != nil {
+	if err := c.db.SelectContext(ctx, &rows, query, c.schemaName, tableName); err != nil {
 		return nil, err
 	}
 	return rows, nil

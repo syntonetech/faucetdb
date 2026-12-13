@@ -1,10 +1,14 @@
 package mcp
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/faucetdb/faucet/internal/model"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 
@@ -108,5 +112,36 @@ func TestBoundedJSONRecalculatesNextOffsetWhenDroppingRows(t *testing.T) {
 	returned := len(decoded["records"].([]interface{}))
 	if decoded["has_more"] != true || decoded["next_offset"] != float64(40+returned) {
 		t.Fatalf("stale continuation state after budget trim: %#v", decoded)
+	}
+}
+
+func TestLargeBinaryDefaultProjectionAndExplicitOmission(t *testing.T) {
+	env := newRBACTestEnv(t)
+	conn, _ := env.registry.Get(rbacTestService)
+	payload := bytes.Repeat([]byte{0xA5}, 2*1024*1024)
+	if _, err := conn.DB().ExecContext(context.Background(), `CREATE TABLE binary_items (id INTEGER PRIMARY KEY, payload BLOB, note TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.DB().ExecContext(context.Background(), `INSERT INTO binary_items (payload, note) VALUES (?, ?)`, payload, "safe"); err != nil {
+		t.Fatal(err)
+	}
+	// The writer fixture is deliberately confined to an in-memory SQLite test
+	// database; it is never a production write path.
+	env.createRole(t, "binary_reader", true, []model.RoleAccess{{ServiceName: rbacTestService, Component: "_table/*", VerbMask: model.VerbGet}})
+	ctx := env.ctxFor(t, "binary_reader")
+	defaultResult, err := env.srv.handleQuery(ctx, callReq(map[string]interface{}{
+		"service": rbacTestService, "table": "binary_items", "limit": 1,
+	}))
+	expectOK(t)(defaultResult, err)
+	if text := resultText(t, defaultResult); strings.Contains(text, "payload") || !strings.Contains(text, "safe") {
+		t.Fatalf("default projection included binary payload or dropped safe column: %s", text)
+	}
+	explicitResult, err := env.srv.handleQuery(ctx, callReq(map[string]interface{}{
+		"service": rbacTestService, "table": "binary_items", "fields": []interface{}{"payload"}, "limit": 1,
+	}))
+	expectOK(t)(explicitResult, err)
+	text := resultText(t, explicitResult)
+	if !strings.Contains(text, `"binary_omitted": true`) || !strings.Contains(text, fmt.Sprintf(`"byte_length": %d`, len(payload))) || strings.Contains(text, "\\u00a5") {
+		t.Fatalf("explicit binary selection was not replaced with a bounded omission marker: %s", text)
 	}
 }
