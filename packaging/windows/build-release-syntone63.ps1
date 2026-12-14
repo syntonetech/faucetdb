@@ -3,7 +3,8 @@ $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $workspaceRoot = (Resolve-Path (Join-Path $repoRoot '..')).Path
 $releaseVersion = 'v0.1.15-syntone.6.3'
 $releaseName = 'faucet_v0.1.15-syntone.6.3_windows_amd64'
-$releaseRoot = Join-Path $workspaceRoot 'Releases'
+$releaseRoot = Join-Path $workspaceRoot 'Development\Release-Syntone63\candidate'
+if (-not (Test-Path -LiteralPath $releaseRoot)) {New-Item -Type Directory -Path $releaseRoot | Out-Null}
 $releaseZip = Join-Path $releaseRoot ($releaseName + '.zip')
 $releaseHashFile = $releaseZip + '.sha256'
 $stageBase = Join-Path $workspaceRoot 'Development\Release-Syntone63\release-staging'

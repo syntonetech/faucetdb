@@ -11,7 +11,7 @@ param(
  [ValidateRange(16,102400)][int]$LogKB=10240
 )
 $ErrorActionPreference='Stop'
-$pin='224bc2a25e9a7897cd465fa77e1e042d8fe317e48ab45c6f8ae1f15452f8f99a'
+$pin='ebe20e08107b2bb0b27125d22aee432018b1a55f33fb2f4d9acc678328d0515b'
 if($Target -notmatch '^[a-zA-Z]:\\' -or $Target.Substring(2) -match '[:%"]'){throw 'Explicit local path required'}
 $root=[IO.Path]::GetFullPath($Target).TrimEnd('\')
 if($root.Length -lt 5){throw 'Invalid root'}
@@ -54,6 +54,7 @@ function Start-FaucetInstance {
 }
 $scm=Get-FaucetSCM
 if($Action -eq 'Install'){
+ if((Get-ItemPropertyValue 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full' Release) -lt 394802){throw 'WinSW.NET462 requires .NET Framework 4.6.2 or later'}
  if(!$Port -or !$Config -or $scm -or (Test-Path -LiteralPath $root)){throw 'Specify unused service, new directory, port and configuration'}
  Test-FaucetFile $WinSW $pin
  Test-FaucetFile $Exe $ExeSHA256
