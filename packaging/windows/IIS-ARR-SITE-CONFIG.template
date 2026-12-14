@@ -1,0 +1,16 @@
+<configuration>
+  <system.webServer>
+    <rewrite>
+      <rules>
+        <!-- Site-scoped draft. Do not apply before isolated IIS ARR, host and SSE validation. -->
+        <rule name="Faucet ARR reverse proxy - exact host" stopProcessing="true">
+          <match url="^(.*)$" />
+          <conditions logicalGrouping="MatchAll">
+            <add input="{HTTP_HOST}" pattern="^faucet\.di\.syntone\.cc(?::80)?$" />
+          </conditions>
+          <action type="Rewrite" url="http://127.0.0.1:8081/{R:1}" appendQueryString="true" />
+        </rule>
+      </rules>
+    </rewrite>
+  </system.webServer>
+</configuration>

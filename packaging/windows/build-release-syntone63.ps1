@@ -49,10 +49,10 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Windows amd64 Go build failed: $LASTEXITCODE" }
 
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README-syntone63.md') -Destination (Join-Path $stageDir 'README.md')
-        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'CHANGELOG.md'),(Join-Path $PSScriptRoot 'NOTICE'),(Join-Path $PSScriptRoot 'Start.bat'),(Join-Path $PSScriptRoot 'web.config'),(Join-Path $PSScriptRoot 'faucet.yaml.example') -Destination $stageDir
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'CHANGELOG.md'),(Join-Path $PSScriptRoot 'NOTICE'),(Join-Path $PSScriptRoot 'faucet.yaml.example') -Destination $stageDir
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'WINDOWS-DEPLOYMENT-syntone63.md') -Destination (Join-Path $stageDir 'WINDOWS-DEPLOYMENT.md')
         Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE') -Destination $stageDir
-        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'nginx-service63.conf') -Destination (Join-Path $stageDir 'nginx-location.conf')
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'IIS-ARR-SITE-CONFIG.template'),(Join-Path $PSScriptRoot 'Test-FaucetARRPrereq.ps1') -Destination $stageDir
 
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Faucet-Service.ps1'),(Join-Path $PSScriptRoot 'WinSW.template.xml') -Destination $stageDir
         & $osv scan source -r $repoRoot --format cyclonedx-1-6 --all-packages --output-file (Join-Path $stageDir 'sbom.json') --verbosity error
@@ -98,3 +98,4 @@ finally {
         Remove-Item -LiteralPath $resolvedStage -Recurse -Force
     }
 }
+
