@@ -1,0 +1,18 @@
+<service>
+  <id>@NAME@</id>
+  <name>@NAME@</name>
+  <description>Faucet loopback database gateway</description>
+  <executable>%BASE%\faucet.exe</executable>
+  <arguments>serve --foreground --host 127.0.0.1 --port @PORT@ --data-dir "%BASE%\Data" --config "%BASE%\faucet.yaml"</arguments>
+  <workingdirectory>%BASE%</workingdirectory>
+  <env name="FAUCET_TELEMETRY" value="0"/>
+  <startmode>Automatic</startmode>
+  <serviceaccount><domain>NT AUTHORITY</domain><user>LocalService</user></serviceaccount>
+  <stoptimeout>40 sec</stoptimeout>
+  <onfailure action="restart" delay="5 sec"/>
+  <onfailure action="restart" delay="15 sec"/>
+  <onfailure action="restart" delay="60 sec"/>
+  <resetfailure>1 hour</resetfailure>
+  <logpath>%BASE%\Logs</logpath>
+  <log mode="roll-by-size"><sizeThreshold>@LOGKB@</sizeThreshold><keepFiles>5</keepFiles></log>
+</service>

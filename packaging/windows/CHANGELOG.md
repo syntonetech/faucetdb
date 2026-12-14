@@ -1,3 +1,9 @@
+# v0.1.15-syntone.6.3
+
+- Added optional verified WinSW service tooling and loopback Nginx guidance for streaming. Existing IIS forwarding behavior is unchanged.
+- Fixed parameterized schema resources using the existing schema grants for all pages, bounded responses and audited column reads.
+- Scoped SQL Server primary-key discovery to the configured user table and ordered keys by ordinal. No database migration.
+
 # v0.1.15-syntone.6.2
 
 ## Fixed and improved

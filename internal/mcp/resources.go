@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -38,21 +39,15 @@ func (s *MCPServer) registerResources(srv *server.MCPServer) {
 	)
 
 	// -------------------------------------------------------------------
-	// faucet://schema/{service} — full schema for a service (template)
-	// -------------------------------------------------------------------
-	srv.AddResourceTemplate(
-		mcp.NewResourceTemplate(
-			"faucet://schema/{service}",
-			"Database Schema",
-			mcp.WithTemplateDescription(
-				"A bounded page of schema catalog objects. Use faucet_describe_table or "+
-					"faucet_describe_tables for detailed columns, keys and indexes. "+
-					"Supports ?limit=100&offset=0&schema=...; pages are API-key permission filtered.",
-			),
-			mcp.WithTemplateMIMEType("application/json"),
-		),
-		server.ResourceTemplateHandlerFunc(s.auditResourceHandler("schema", s.handleSchemaResource)),
-	)
+	// Keep the original discovery URI. The SDK matches the entire URI and
+	// its RFC 6570 {?a,b} matcher requires template order. A reserved
+	// expansion after a literal '?' keeps the path separate in either order.
+	handler := server.ResourceTemplateHandlerFunc(s.auditResourceHandler("schema", s.handleSchemaResource))
+	for _, pattern := range []string{"faucet://schema/{service}", "faucet://schema/{service}?{+query}"} {
+		srv.AddResourceTemplate(mcp.NewResourceTemplate(pattern, "Database Schema",
+			mcp.WithTemplateDescription("Permission-filtered schema page. Query example: limit=100&offset=0&schema=dbo&include_columns=true. Encode each value separately."),
+			mcp.WithTemplateMIMEType("application/json")), handler)
+	}
 }
 
 // handleServicesResource returns a JSON list of the configured services the
@@ -106,7 +101,50 @@ func (s *MCPServer) handleServicesResource(
 	}, nil
 }
 
-// handleSchemaResource returns the full introspected schema for a service.
+type schemaPageOptions struct {
+	limit, offset int
+	schema        string
+	columns       bool
+}
+
+func parseSchemaPage(raw string) (schemaPageOptions, error) {
+	opts := schemaPageOptions{limit: 100}
+	q, err := url.ParseQuery(raw)
+	invalid := errors.New("invalid schema page parameters")
+	if err != nil || (raw != "" && len(q) != strings.Count(raw, "&")+1) {
+		return opts, invalid
+	}
+	for key, values := range q {
+		if len(values) != 1 || values[0] == "" || !utf8.ValidString(values[0]) || strings.ContainsAny(values[0], "\x00\r\n") {
+			return opts, invalid
+		}
+		v := values[0]
+		switch key {
+		case "limit", "offset":
+			n, e := strconv.Atoi(v)
+			if e != nil {
+				return opts, invalid
+			}
+			if key == "limit" {
+				opts.limit = clamp(n, 1, 500)
+			} else {
+				opts.offset = max(0, n)
+			}
+		case "schema":
+			opts.schema = v
+		case "include_columns":
+			if v != "true" && v != "false" {
+				return opts, invalid
+			}
+			opts.columns = v == "true"
+		default:
+			return opts, invalid
+		}
+	}
+	return opts, nil
+}
+
+// handleSchemaResource returns a bounded, authorized schema catalog page.
 func (s *MCPServer) handleSchemaResource(
 	ctx context.Context,
 	request mcp.ReadResourceRequest,
@@ -115,27 +153,32 @@ func (s *MCPServer) handleSchemaResource(
 	// Extract service and page options from URI: "faucet://schema/{service}?limit=100&offset=0".
 	uri := request.Params.URI
 	u, parseErr := url.Parse(uri)
-	if parseErr != nil || u.Scheme != "faucet" || u.Host != "schema" || u.User != nil {
+	if parseErr != nil || u.Scheme != "faucet" || u.Host != "schema" || u.User != nil || strings.Contains(uri, "#") || len(uri) > 4096 || !utf8.ValidString(u.Path) {
 		return nil, errors.New("invalid schema URI")
 	}
 	serviceName := strings.TrimPrefix(u.Path, "/")
-	if serviceName == "" || strings.Contains(serviceName, "/") {
+	if serviceName == "" || strings.ContainsAny(serviceName, "/\\\x00\r\n") {
 		return nil, errors.New("invalid schema URI; expected faucet://schema/{service}")
 	}
 
-	err := s.enforcer.Authorize(ctx, rbac.PrincipalFromContext(ctx), serviceName, "_schema", model.VerbGet)
+	opts, err := parseSchemaPage(u.RawQuery)
+	if err != nil {
+		return nil, err
+	}
+	err = s.enforcer.Authorize(ctx, rbac.PrincipalFromContext(ctx), serviceName, "_schema", model.VerbGet)
 	s.recordAuthorization(ctx, serviceName, "_schema", model.VerbGet, err)
 	if err != nil {
 		return nil, resourceAuthError(err)
 	}
 
+	// A schema page reads metadata only. Pagination never grants row access
+	// or changes the historical service and object schema checks.
 	conn, err := s.registry.Get(serviceName)
 	if err != nil {
 		return nil, errors.New(s.serviceUnavailable(ctx, serviceName))
 	}
 
-	schemaName := u.Query().Get("schema")
-	objects, err := listCatalogObjects(ctx, conn, schemaName, "", "")
+	objects, err := listCatalogObjects(ctx, conn, opts.schema, "", "")
 	if err != nil {
 		return nil, fmt.Errorf("failed to list schema catalog for %q", serviceName)
 	}
@@ -143,69 +186,41 @@ func (s *MCPServer) handleSchemaResource(
 	if err != nil {
 		return nil, errors.New("authorization check failed")
 	}
-	limit := 100
-	offset := 0
-	if raw := u.Query().Get("limit"); raw != "" {
-		if n, e := strconv.Atoi(raw); e == nil {
-			limit = clamp(n, 1, 500)
-		}
-	}
-	if raw := u.Query().Get("offset"); raw != "" {
-		if n, e := strconv.Atoi(raw); e == nil && n > 0 {
-			offset = n
-		}
-	}
-	start, end, total := pageWindow(len(allowed), limit, offset)
-	type object struct {
-		Schema  string         `json:"schema"`
-		Name    string         `json:"name"`
-		Type    string         `json:"type"`
-		Columns []model.Column `json:"columns,omitempty"`
-	}
-	page := make([]object, 0, end-start)
-	includeColumns := u.Query().Get("include_columns") == "true"
-	for _, o := range allowed[start:end] {
-		item := object{Schema: o.Schema, Name: o.Name, Type: o.Type}
-		if includeColumns {
-			// Authorize before touching the object's metadata. The catalog page has
-			// already been filtered, but detailed reads use the same per-object gate
-			// as faucet_describe_table.
-			if s.authorize(ctx, serviceName, "_schema/"+o.Name, model.VerbGet) == nil {
-				if t, e := conn.IntrospectTable(ctx, o.Name); e == nil {
-					item.Columns = t.Columns
-				}
-			}
-		}
-		page = append(page, item)
-	}
-	result := map[string]interface{}{"objects": page, "total": total, "limit": limit, "offset": start, "has_more": end < total}
-	if end < total {
-		result["next_offset"] = end
-	}
-	toolResult, err := boundedJSON(result)
+	toolResult, err := s.catalogPage(ctx, conn, serviceName, allowed, opts.limit, opts.offset, opts.columns)
 	if err != nil {
 		return nil, err
 	}
 	if toolResult.IsError || len(toolResult.Content) == 0 {
+		recordResultSummary(ctx, 0, 0, true, false, "response_byte_budget")
 		return nil, errors.New("schema page exceeds the configured response budget")
 	}
 	tc, ok := toolResult.Content[0].(mcp.TextContent)
 	if !ok {
 		return nil, fmt.Errorf("unexpected schema page encoding")
 	}
-	if len(tc.Text) > mcpToolPayloadBudgetBytes {
-		return nil, errors.New("schema page exceeds the configured response budget")
-	}
+	// The text is JSON-escaped again in the resource envelope. Check that
+	// wire size too, and report the actual page after budget trimming.
 	text := tc.Text
-	recordResultSummary(ctx, len(page), len(text), false, false, "")
+	var summary struct {
+		Objects   []json.RawMessage `json:"objects"`
+		Truncated bool              `json:"truncated"`
+		Reason    string            `json:"truncation_reason"`
+	}
+	if err := json.Unmarshal([]byte(text), &summary); err != nil {
+		return nil, err
+	}
+	content := mcp.TextResourceContents{URI: uri, MIMEType: "application/json", Text: text}
+	encoded, err := json.Marshal(content)
+	if err != nil {
+		return nil, err
+	}
+	if len(encoded) > mcpToolPayloadBudgetBytes || (summary.Truncated && len(summary.Objects) == 0) {
+		recordResultSummary(ctx, 0, 0, true, false, "response_byte_budget")
+		return nil, errors.New("schema page exceeds the configured response budget; request fewer objects")
+	}
+	recordResultSummary(ctx, len(summary.Objects), len(text), summary.Truncated, false, summary.Reason)
 
-	return []mcp.ResourceContents{
-		mcp.TextResourceContents{
-			URI:      uri,
-			MIMEType: "application/json",
-			Text:     text,
-		},
-	}, nil
+	return []mcp.ResourceContents{content}, nil
 }
 
 // resourceAuthError converts an rbac error into the error returned to the

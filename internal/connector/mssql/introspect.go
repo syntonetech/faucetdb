@@ -292,14 +292,15 @@ func (c *MSSQLConnector) IntrospectTable(ctx context.Context, tableName string) 
 	}
 
 	// Fetch primary keys for this table
-	const pkQuery = `SELECT kcu.TABLE_NAME, kcu.COLUMN_NAME
-		FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
-		JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
-			ON tc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME
-			AND tc.TABLE_SCHEMA = kcu.TABLE_SCHEMA
-		WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY'
-			AND tc.TABLE_SCHEMA = @p1
-			AND tc.TABLE_NAME = @p2`
+	// Scope to one visible user table. QUOTENAME protects each name
+	// independently; a NULL object ID cannot match another table.
+	const pkQuery = `SELECT OBJECT_NAME(ic.object_id) AS TABLE_NAME, c.name AS COLUMN_NAME
+		FROM sys.indexes i
+		JOIN sys.index_columns ic ON i.object_id=ic.object_id AND i.index_id=ic.index_id
+		JOIN sys.columns c ON c.object_id=ic.object_id AND c.column_id=ic.column_id
+		WHERE i.object_id=OBJECT_ID(QUOTENAME(@p1)+N'.'+QUOTENAME(@p2),N'U')
+			AND i.is_primary_key=1 AND ic.key_ordinal>0
+		ORDER BY ic.key_ordinal`
 
 	var pks []pkRow
 	if err := c.db.SelectContext(ctx, &pks, pkQuery, c.schemaName, tableName); err != nil {

@@ -345,6 +345,12 @@ func (s *MCPServer) handleListTables(
 	}
 	limit := clamp(optionalInt(request, "limit", 100), 1, 500)
 	offset := max(0, optionalInt(request, "offset", 0))
+	return s.catalogPage(ctx, conn, serviceName, allowed, limit, offset, optionalBool(request, "include_columns", false))
+}
+
+// catalogPage paginates only authorized objects. Both resources and tools
+// must pass the same per-object authorization before expanding columns.
+func (s *MCPServer) catalogPage(ctx context.Context, conn connector.Connector, serviceName string, allowed []connector.CatalogObject, limit, offset int, include bool) (*mcp.CallToolResult, error) {
 	start, end, total := pageWindow(len(allowed), limit, offset)
 	page := allowed[start:end]
 	type item struct {
@@ -354,7 +360,7 @@ func (s *MCPServer) handleListTables(
 		Columns []model.Column `json:"columns,omitempty"`
 	}
 	items := make([]item, 0, len(page))
-	include := optionalBool(request, "include_columns", false)
+
 	for _, o := range page {
 		it := item{Schema: o.Schema, Name: o.Name, Type: o.Type}
 		// Column summaries use the same object-level schema permission as a
