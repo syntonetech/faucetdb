@@ -11,17 +11,18 @@ type Schema struct {
 
 // TableSchema describes the structure of a single table or view.
 type TableSchema struct {
-	Schema         string       `json:"schema,omitempty"`
-	Name           string       `json:"name"`
-	Type           string       `json:"type"` // "table" or "view"
-	Comment        string       `json:"comment,omitempty"`
-	Columns        []Column     `json:"columns"`
-	PrimaryKey     []string     `json:"primary_key"`
-	ForeignKeys    []ForeignKey `json:"foreign_keys"`
-	Indexes        []Index      `json:"indexes"`
-	IndexesStatus  string       `json:"indexes_status,omitempty"`
-	RowCount       *int64       `json:"row_count,omitempty"`
-	MetadataStatus string       `json:"metadata_status,omitempty"`
+	Schema          string           `json:"schema,omitempty"`
+	Name            string           `json:"name"`
+	Type            string           `json:"type"` // "table" or "view"
+	Comment         string           `json:"comment,omitempty"`
+	Columns         []Column         `json:"columns"`
+	PrimaryKey      []string         `json:"primary_key"`
+	ForeignKeys     []ForeignKey     `json:"foreign_keys"`
+	Indexes         []Index          `json:"indexes"`
+	IndexesStatus   string           `json:"indexes_status,omitempty"`
+	RowCount        *int64           `json:"row_count,omitempty"`
+	MetadataStatus  string           `json:"metadata_status,omitempty"`
+	BusinessContext []map[string]any `json:"business_context,omitempty" db:"-"`
 }
 
 // Column describes a single column within a table or view.

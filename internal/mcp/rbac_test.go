@@ -17,6 +17,7 @@ import (
 	"github.com/faucetdb/faucet/internal/config"
 	"github.com/faucetdb/faucet/internal/connector"
 	"github.com/faucetdb/faucet/internal/connector/sqlite"
+	"github.com/faucetdb/faucet/internal/knowledge"
 	"github.com/faucetdb/faucet/internal/model"
 	"github.com/faucetdb/faucet/internal/rbac"
 )
@@ -1019,6 +1020,61 @@ func TestMCPRBAC_ExactVerbAndComponentMapping(t *testing.T) {
 			model.RoleAccess{ServiceName: rbacTestService, Component: "_table/users", VerbMask: model.VerbAll},
 			"faucet_query", "faucet_insert", "faucet_update", "faucet_delete")
 	})
+}
+
+func TestKnowledgeToolsRequireKnowledgeAndSchemaObjectGrants(t *testing.T) {
+	env := newRBACTestEnv(t)
+	ctx := context.Background()
+	admin := &model.Admin{Email: "mcp-knowledge@example.invalid", PasswordHash: "hash", Name: "MCP Knowledge", IsActive: true}
+	if err := env.store.CreateAdmin(ctx, admin); err != nil {
+		t.Fatal(err)
+	}
+	service, err := env.store.GetServiceByName(ctx, rbacTestService)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := knowledge.ExchangeItem{Key: "table.main.users", Kind: "B", Locale: "en-US", Title: "Confidential user catalog", Description: "Customer private segmentation notes", Targets: []knowledge.Target{{SchemaName: "main", ObjectType: "table", ObjectName: "users", Role: "primary"}}, Sensitivity: "internal", Source: knowledge.Source{Type: "manual"}, PayloadSchemaVersion: knowledge.SchemaVersion, Payload: map[string]any{"object_type": "table", "chinese_name": "Users", "purpose": "Private user profile data", "grain": "one row per user", "category": "master", "common_filters": []any{}, "recommendation": "recommended"}}
+	record, err := env.store.CreateKnowledge(ctx, service.ID, item, map[int]string{0: "fingerprint"}, admin.ID, true, "reviewed", "current")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.createRole(t, "knowledge-service-only", true, []model.RoleAccess{{ServiceName: rbacTestService, Component: "_knowledge", VerbMask: model.VerbGet}})
+	env.createRole(t, "knowledge-without-schema", true, []model.RoleAccess{{ServiceName: rbacTestService, Component: "_knowledge", VerbMask: model.VerbGet}, {ServiceName: rbacTestService, Component: "_knowledge/users", VerbMask: model.VerbGet}})
+	env.createRole(t, "knowledge-complete", true, []model.RoleAccess{{ServiceName: rbacTestService, Component: "_knowledge", VerbMask: model.VerbGet}, {ServiceName: rbacTestService, Component: "_knowledge/users", VerbMask: model.VerbGet}, {ServiceName: rbacTestService, Component: "_schema/users", VerbMask: model.VerbGet}})
+	searchReq := callReq(map[string]any{"service": rbacTestService, "query": "Confidential"})
+	for _, role := range []string{"knowledge-service-only", "knowledge-without-schema"} {
+		result, err := env.srv.handleSearchKnowledge(env.ctxFor(t, role), searchReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.IsError {
+			t.Fatalf("%s search failed: %s", role, resultText(t, result))
+		}
+		var response struct {
+			Total     int              `json:"total"`
+			Knowledge []map[string]any `json:"knowledge"`
+		}
+		if err := json.Unmarshal([]byte(resultText(t, result)), &response); err != nil {
+			t.Fatal(err)
+		}
+		if response.Total != 0 || len(response.Knowledge) != 0 {
+			t.Fatalf("%s received unauthorized knowledge: %s", role, resultText(t, result))
+		}
+		get, err := env.srv.handleGetKnowledge(env.ctxFor(t, role), callReq(map[string]any{"service": rbacTestService, "id": record.ID}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !get.IsError || strings.Contains(resultText(t, get), "Private user profile data") {
+			t.Fatalf("%s get leaked item: %s", role, resultText(t, get))
+		}
+	}
+	result, err := env.srv.handleSearchKnowledge(env.ctxFor(t, "knowledge-complete"), searchReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.IsError || !strings.Contains(resultText(t, result), "Confidential user catalog") {
+		t.Fatalf("fully authorized search did not return record: %s", resultText(t, result))
+	}
 }
 
 // ---------------------------------------------------------------------------

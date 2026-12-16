@@ -123,5 +123,98 @@ func (s *Store) migrate() error {
 			return fmt.Errorf("migration failed: %w\nSQL: %s", err, m)
 		}
 	}
+	return s.migrateKnowledgeV9()
+}
+
+// migrateKnowledgeV9 adds business knowledge storage atomically. Keep this as
+// one additive migration so a failed DDL statement cannot leave a partial v9.
+func (s *Store) migrateKnowledgeV9() error {
+	tx, err := s.db.Beginx()
+	if err != nil {
+		return fmt.Errorf("begin v9 migration: %w", err)
+	}
+	defer tx.Rollback()
+	statements := []string{
+		`CREATE TABLE IF NOT EXISTS business_knowledge (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			service_id INTEGER NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+			natural_key TEXT NOT NULL,
+			kind TEXT NOT NULL CHECK(kind IN ('A','B','C','D','E')),
+			locale TEXT NOT NULL,
+			title TEXT NOT NULL,
+			description TEXT NOT NULL DEFAULT '',
+			aliases_json TEXT NOT NULL DEFAULT '[]',
+			sensitivity TEXT NOT NULL CHECK(sensitivity IN ('public','internal','restricted')),
+			source_json TEXT NOT NULL,
+			payload_schema_version TEXT NOT NULL CHECK(payload_schema_version = '1.0.0'),
+			payload_json TEXT NOT NULL,
+			search_text TEXT NOT NULL DEFAULT '',
+			review_status TEXT NOT NULL DEFAULT 'needs_review' CHECK(review_status IN ('needs_review','verified','revoked')),
+			reviewer_admin_id INTEGER REFERENCES admins(id) ON DELETE SET NULL,
+			reviewed_at DATETIME,
+			review_note TEXT NOT NULL DEFAULT '',
+			state TEXT NOT NULL DEFAULT 'current' CHECK(state IN ('current','stale','retired')),
+			exposure TEXT NOT NULL DEFAULT 'available' CHECK(exposure IN ('available','admin_only')),
+			valid_from DATETIME,
+			valid_to DATETIME,
+			schema_fingerprint TEXT NOT NULL DEFAULT '',
+			revision INTEGER NOT NULL DEFAULT 1 CHECK(revision > 0),
+			content_sha256 TEXT NOT NULL,
+			duplicate_sha256 TEXT NOT NULL,
+			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			UNIQUE(service_id, natural_key, locale)
+		)`,
+		`CREATE TABLE IF NOT EXISTS business_knowledge_targets (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			knowledge_id INTEGER NOT NULL REFERENCES business_knowledge(id) ON DELETE CASCADE,
+			ordinal INTEGER NOT NULL,
+			schema_name TEXT NOT NULL,
+			object_type TEXT NOT NULL CHECK(object_type IN ('table','view','column')),
+			object_name TEXT NOT NULL,
+			column_name TEXT NOT NULL DEFAULT '',
+			target_role TEXT NOT NULL,
+			fingerprint TEXT NOT NULL DEFAULT '',
+			UNIQUE(knowledge_id, ordinal)
+		)`,
+		`CREATE TABLE IF NOT EXISTS business_knowledge_audit (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			service_id INTEGER NOT NULL,
+			knowledge_id INTEGER,
+			actor_admin_id INTEGER REFERENCES admins(id) ON DELETE SET NULL,
+			operation TEXT NOT NULL,
+			natural_key TEXT NOT NULL DEFAULT '',
+			old_revision INTEGER,
+			new_revision INTEGER,
+			old_sha256 TEXT NOT NULL DEFAULT '',
+			new_sha256 TEXT NOT NULL DEFAULT '',
+			details_json TEXT NOT NULL DEFAULT '{}',
+			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+		)`,
+		`CREATE TABLE IF NOT EXISTS business_knowledge_plans (
+			plan_token TEXT PRIMARY KEY,
+			service_id INTEGER NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+			actor_admin_id INTEGER NOT NULL REFERENCES admins(id) ON DELETE CASCADE,
+			plan_type TEXT NOT NULL CHECK(plan_type IN ('import','review')),
+			file_sha256 TEXT NOT NULL DEFAULT '',
+			plan_json TEXT NOT NULL,
+			expires_at DATETIME NOT NULL,
+			used_at DATETIME
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_business_knowledge_service_state ON business_knowledge(service_id, state, review_status, kind, id)`,
+		`CREATE INDEX IF NOT EXISTS idx_business_knowledge_search ON business_knowledge(service_id, search_text)`,
+		`CREATE INDEX IF NOT EXISTS idx_business_knowledge_duplicates ON business_knowledge(service_id, duplicate_sha256, id)`,
+		`CREATE INDEX IF NOT EXISTS idx_business_knowledge_targets_object ON business_knowledge_targets(schema_name, object_name, column_name, knowledge_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_business_knowledge_audit_service ON business_knowledge_audit(service_id, id DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_business_knowledge_plans_expiry ON business_knowledge_plans(expires_at)`,
+	}
+	for _, statement := range statements {
+		if _, err := tx.Exec(statement); err != nil {
+			return fmt.Errorf("v9 migration failed: %w\nSQL: %s", err, statement)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit v9 migration: %w", err)
+	}
 	return nil
 }

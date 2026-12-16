@@ -186,7 +186,7 @@ func (s *MCPServer) handleSchemaResource(
 	if err != nil {
 		return nil, errors.New("authorization check failed")
 	}
-	toolResult, err := s.catalogPage(ctx, conn, serviceName, allowed, opts.limit, opts.offset, opts.columns)
+	toolResult, err := s.catalogPage(ctx, conn, serviceName, allowed, opts.limit, opts.offset, opts.columns, "none")
 	if err != nil {
 		return nil, err
 	}

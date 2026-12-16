@@ -1,0 +1,382 @@
+{
+  "format": "faucet.business-knowledge",
+  "schema_version": "1.0.0",
+  "exported_at": "2026-12-16T00:00:00Z",
+  "service": {
+    "name": "sales_ro",
+    "driver": "postgres",
+    "schema_name": "public"
+  },
+  "items": [
+    {
+      "key": "datasource.sales_ro.zh-CN",
+      "kind": "A",
+      "locale": "zh-CN",
+      "title": "销售业务数据源",
+      "description": "销售业务主数据与订单数据入口。",
+      "aliases": [
+        "Sales",
+        "销售系统"
+      ],
+      "targets": [],
+      "sensitivity": "internal",
+      "source": {
+        "type": "manual",
+        "label": "数据架构组"
+      },
+      "payload_schema_version": "1.0.0",
+      "payload": {
+        "system_name": "Sales Core",
+        "chinese_name": "销售核心系统",
+        "purpose": "提供订单、客户与商品销售事实。",
+        "scope": "包含当前销售和近五年历史；不包含测试租户。",
+        "naming_rules": [
+          "ods_ 前缀表示源系统同步层。",
+          "dim_ 前缀表示维度表。"
+        ],
+        "query_cautions": [
+          "金额字段以人民币分存储。",
+          "默认限定 tenant_id 为正式租户。"
+        ]
+      }
+    },
+    {
+      "key": "table.public.sales_order.zh-CN",
+      "kind": "B",
+      "locale": "zh-CN",
+      "title": "销售订单",
+      "description": "销售订单主表。",
+      "aliases": [
+        "订单头",
+        "sales order"
+      ],
+      "targets": [
+        {
+          "schema_name": "public",
+          "object_type": "table",
+          "object_name": "sales_order",
+          "role": "primary"
+        }
+      ],
+      "sensitivity": "internal",
+      "source": {
+        "type": "manual"
+      },
+      "payload_schema_version": "1.0.0",
+      "payload": {
+        "object_type": "table",
+        "chinese_name": "销售订单",
+        "purpose": "保存已提交订单的头部信息。",
+        "grain": "每行对应一个 order_id。",
+        "category": "transaction_header",
+        "common_filters": [
+          "通常按 confirmed_at 限定业务日期。",
+          "排除 status=9 的作废订单。"
+        ],
+        "recommendation": "recommended",
+        "recommendation_reason": "当前订单主数据入口。"
+      }
+    },
+    {
+      "key": "column.public.sales_order.status.zh-CN",
+      "kind": "C",
+      "locale": "zh-CN",
+      "title": "订单状态",
+      "description": "订单当前履约状态代码。",
+      "aliases": [
+        "status"
+      ],
+      "targets": [
+        {
+          "schema_name": "public",
+          "object_type": "column",
+          "object_name": "sales_order",
+          "column_name": "status",
+          "role": "primary"
+        }
+      ],
+      "sensitivity": "internal",
+      "source": {
+        "type": "approved_dictionary",
+        "label": "销售状态字典"
+      },
+      "payload_schema_version": "1.0.0",
+      "payload": {
+        "chinese_name": "订单状态",
+        "meaning": "记录订单当前业务状态。",
+        "unit": "无",
+        "enum_status_dictionary": [
+          {
+            "code": "1",
+            "label": "待履约",
+            "meaning": "订单已确认，尚未发货。",
+            "aliases": [
+              "pending"
+            ]
+          },
+          {
+            "code": "2",
+            "label": "已发货",
+            "meaning": "订单履约已发货。",
+            "aliases": [
+              "shipped"
+            ]
+          },
+          {
+            "code": "9",
+            "label": "已作废",
+            "meaning": "订单已取消，不纳入有效订单。",
+            "aliases": [
+              "cancelled"
+            ]
+          }
+        ],
+        "encoding_rule": "代码存为字符；比较时不要转为业务标签。",
+        "time_semantics": "不适用；状态按当前值解释。"
+      }
+    },
+    {
+      "key": "relation.public.sales_order.sales_order_line.zh-CN",
+      "kind": "D",
+      "locale": "zh-CN",
+      "title": "订单头与明细",
+      "description": "一张订单包含一到多条订单明细。",
+      "aliases": [
+        "订单明细关系"
+      ],
+      "targets": [
+        {
+          "schema_name": "public",
+          "object_type": "table",
+          "object_name": "sales_order",
+          "role": "source"
+        },
+        {
+          "schema_name": "public",
+          "object_type": "table",
+          "object_name": "sales_order_line",
+          "role": "target"
+        }
+      ],
+      "sensitivity": "internal",
+      "source": {
+        "type": "manual",
+        "label": "数据模型评审"
+      },
+      "payload_schema_version": "1.0.0",
+      "payload": {
+        "relationship_type": "head_detail",
+        "origin": "manual",
+        "cardinality": "one_to_many",
+        "join_keys": [
+          {
+            "source_column": "order_id",
+            "target_column": "order_id"
+          }
+        ],
+        "required_filters": [
+          "订单头与明细必须按 tenant_id 一起限定。"
+        ],
+        "relation_description": "该逻辑关联由数据模型评审确认；数据库未声明外键。"
+      }
+    },
+    {
+      "key": "query.public.order_by_date.zh-CN",
+      "kind": "E",
+      "locale": "zh-CN",
+      "title": "按确认日期查询订单",
+      "description": "人工审阅的参数化查询模板。SQL 仅为文档，不会由 Faucet 执行。",
+      "aliases": [
+        "订单日期查询"
+      ],
+      "targets": [
+        {
+          "schema_name": "public",
+          "object_type": "table",
+          "object_name": "sales_order",
+          "role": "uses"
+        }
+      ],
+      "sensitivity": "restricted",
+      "source": {
+        "type": "verified_query",
+        "label": "查询评审单 Q-001"
+      },
+      "payload_schema_version": "1.0.0",
+      "payload": {
+        "artifact_type": "query_template",
+        "sql_text": "SELECT order_id, status, amount_cents FROM public.sales_order WHERE confirmed_at >= :start_at AND confirmed_at < :end_at AND status <> '9'",
+        "parameters": [
+          {
+            "name": "start_at",
+            "db_type": "timestamp",
+            "required": true,
+            "description": "含起始时间，UTC。"
+          },
+          {
+            "name": "end_at",
+            "db_type": "timestamp",
+            "required": true,
+            "description": "不含结束时间，UTC。"
+          }
+        ]
+      }
+    },
+    {
+      "key": "sql.public.order_count.zh-CN",
+      "kind": "E",
+      "locale": "zh-CN",
+      "title": "订单数校验 SQL",
+      "description": "用于人工对账的只读 SQL 文本；Faucet 不会执行。",
+      "aliases": [],
+      "targets": [
+        {
+          "schema_name": "public",
+          "object_type": "table",
+          "object_name": "sales_order",
+          "role": "uses"
+        }
+      ],
+      "sensitivity": "restricted",
+      "source": {
+        "type": "verified_query",
+        "label": "查询评审单 Q-002"
+      },
+      "payload_schema_version": "1.0.0",
+      "payload": {
+        "artifact_type": "verified_sql",
+        "sql_text": "SELECT count(*) FROM public.sales_order WHERE status <> '9'"
+      }
+    },
+    {
+      "key": "statistic.public.net_sales.zh-CN",
+      "kind": "E",
+      "locale": "zh-CN",
+      "title": "净销售额统计口径",
+      "description": "订单销售额扣除确认退款后的金额。",
+      "aliases": [
+        "net sales"
+      ],
+      "targets": [
+        {
+          "schema_name": "public",
+          "object_type": "table",
+          "object_name": "sales_order",
+          "role": "measure"
+        },
+        {
+          "schema_name": "public",
+          "object_type": "table",
+          "object_name": "sales_refund",
+          "role": "related"
+        }
+      ],
+      "sensitivity": "internal",
+      "source": {
+        "type": "manual",
+        "label": "财务口径 2026"
+      },
+      "payload_schema_version": "1.0.0",
+      "payload": {
+        "artifact_type": "statistical_definition",
+        "statistics": {
+          "definition": "销售订单实收金额减去确认退款金额。",
+          "numerator": "订单实收金额（分）-退款金额（分）",
+          "denominator": "不适用",
+          "aggregation": "按确认日期按日求和",
+          "unit": "CNY",
+          "currency": "CNY",
+          "time_basis": "sales_order.confirmed_at",
+          "filters": [
+            "排除 status=9 的作废订单。"
+          ]
+        }
+      }
+    },
+    {
+      "key": "term.public.effective_order.zh-CN",
+      "kind": "E",
+      "locale": "zh-CN",
+      "title": "有效订单术语",
+      "description": "财务统计中可计入订单范围的定义。",
+      "aliases": [
+        "有效销售单"
+      ],
+      "targets": [
+        {
+          "schema_name": "public",
+          "object_type": "table",
+          "object_name": "sales_order",
+          "role": "uses"
+        }
+      ],
+      "sensitivity": "internal",
+      "source": {
+        "type": "manual"
+      },
+      "payload_schema_version": "1.0.0",
+      "payload": {
+        "artifact_type": "business_term",
+        "terms": [
+          "已确认且未作废的订单；退货按退款规则独立冲减。"
+        ]
+      }
+    },
+    {
+      "key": "rule.public.amount_cents.zh-CN",
+      "kind": "E",
+      "locale": "zh-CN",
+      "title": "金额换算规则",
+      "description": "订单金额按整数分存储。",
+      "aliases": [
+        "金额单位"
+      ],
+      "targets": [
+        {
+          "schema_name": "public",
+          "object_type": "column",
+          "object_name": "sales_order",
+          "column_name": "amount_cents",
+          "role": "uses"
+        }
+      ],
+      "sensitivity": "internal",
+      "source": {
+        "type": "manual"
+      },
+      "payload_schema_version": "1.0.0",
+      "payload": {
+        "artifact_type": "special_rule",
+        "special_rule": "展示人民币元时将 amount_cents 除以 100；原始值保持整数。"
+      }
+    },
+    {
+      "key": "error.public.created_time.zh-CN",
+      "kind": "E",
+      "locale": "zh-CN",
+      "title": "日期字段常见错误",
+      "description": "纠正常见的订单时间口径误用。",
+      "aliases": [
+        "下单时间误用"
+      ],
+      "targets": [
+        {
+          "schema_name": "public",
+          "object_type": "table",
+          "object_name": "sales_order",
+          "role": "uses"
+        }
+      ],
+      "sensitivity": "internal",
+      "source": {
+        "type": "manual"
+      },
+      "payload_schema_version": "1.0.0",
+      "payload": {
+        "artifact_type": "common_error",
+        "known_error": "使用 created_at 代替 confirmed_at 汇总销售日期。",
+        "correction": "销售发生日按 confirmed_at；created_at 是系统入库时间，二者不可互换。"
+      }
+    }
+  ]
+}

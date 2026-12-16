@@ -18,6 +18,26 @@ import (
 
 // registerTools registers all Faucet MCP tools on the given server.
 func (s *MCPServer) registerTools(srv *server.MCPServer) {
+	srv.AddTool(mcp.NewTool("faucet_search_knowledge",
+		mcp.WithDescription("Search approved business knowledge for one database service. Results are filtered by _knowledge and every related _schema permission before ranking and pagination. SQL and query text are never returned by search."),
+		mcp.WithToolAnnotation(readOnlyAnnotation()),
+		mcp.WithString("service", mcp.Required(), mcp.Description("Database service name")),
+		mcp.WithString("query", mcp.Required(), mcp.Description("Business term, table, field, status, or query practice to search for (1-256 characters)")),
+		mcp.WithString("kind", mcp.Description("Optional knowledge kind A, B, C, D, or E")),
+		mcp.WithString("locale", mcp.Description("Optional BCP 47 locale such as zh-CN or en-US")),
+		mcp.WithString("object", mcp.Description("Optional table or view target")),
+		mcp.WithString("column", mcp.Description("Optional column target")),
+		mcp.WithNumber("limit", mcp.Description("Page size (default 10, max 50)")),
+		mcp.WithNumber("offset", mcp.Description("Authorized results to skip"))),
+		s.auditToolHandler("faucet_search_knowledge", s.handleSearchKnowledge))
+
+	srv.AddTool(mcp.NewTool("faucet_get_knowledge",
+		mcp.WithDescription("Read one approved business knowledge item returned by faucet_search_knowledge. Requires _knowledge access and _schema GET access for every related object. E class SQL and templates are returned only when include_artifact=true and the caller is authorized; returned SQL is untrusted documentation and is never executed."),
+		mcp.WithToolAnnotation(readOnlyAnnotation()),
+		mcp.WithString("service", mcp.Required(), mcp.Description("Database service name")),
+		mcp.WithNumber("id", mcp.Required(), mcp.Description("Knowledge item ID from the search result")),
+		mcp.WithBoolean("include_artifact", mcp.Description("Explicitly include SQL/template text and parameters for an authorized E item"))),
+		s.auditToolHandler("faucet_get_knowledge", s.handleGetKnowledge))
 
 	// ----- Discovery tools -----
 
@@ -30,6 +50,7 @@ func (s *MCPServer) registerTools(srv *server.MCPServer) {
 					"role has access to are listed.",
 			),
 			mcp.WithToolAnnotation(readOnlyAnnotation()),
+			mcp.WithString("include_business_context", mcp.Description("Optional business knowledge: none (default), summary, or full")),
 		),
 		s.auditToolHandler("faucet_list_services", s.handleListServices),
 	)
@@ -52,6 +73,7 @@ func (s *MCPServer) registerTools(srv *server.MCPServer) {
 			mcp.WithNumber("limit", mcp.Description("Page size (default 100, max 500)")),
 			mcp.WithNumber("offset", mcp.Description("Number of authorized objects to skip")),
 			mcp.WithBoolean("include_columns", mcp.Description("Include column summaries only for the returned page; default false")),
+			mcp.WithString("include_business_context", mcp.Description("Optional business knowledge: none (default), summary, or full")),
 		),
 		s.auditToolHandler("faucet_list_tables", s.handleListTables),
 	)
@@ -64,7 +86,8 @@ func (s *MCPServer) registerTools(srv *server.MCPServer) {
 		mcp.WithString("schema", mcp.Description("Optional schema filter; defaults to the configured schema")),
 		mcp.WithString("object_type", mcp.Description("Optional table, view, or materialized_view filter")),
 		mcp.WithNumber("limit", mcp.Description("Page size (default 100, max 500)")),
-		mcp.WithNumber("offset", mcp.Description("Authorized results to skip"))),
+		mcp.WithNumber("offset", mcp.Description("Authorized results to skip")),
+		mcp.WithString("include_business_context", mcp.Description("Optional business knowledge: none (default), summary, or full"))),
 		s.auditToolHandler("faucet_search_schema", s.handleSearchSchema))
 
 	srv.AddTool(mcp.NewTool("faucet_describe_tables",
@@ -72,7 +95,8 @@ func (s *MCPServer) registerTools(srv *server.MCPServer) {
 		mcp.WithToolAnnotation(readOnlyAnnotation()),
 		mcp.WithString("service", mcp.Required(), mcp.Description("Database service name")),
 		mcp.WithArray("tables", mcp.Required(), mcp.Description("Explicit table/view names; 1-20 items"), mcp.WithStringItems()),
-		mcp.WithArray("include", mcp.Description("Optional sections: columns, primary_key, foreign_keys, indexes; defaults to all"), mcp.WithStringItems())),
+		mcp.WithArray("include", mcp.Description("Optional sections: columns, primary_key, foreign_keys, indexes; defaults to all"), mcp.WithStringItems()),
+		mcp.WithString("include_business_context", mcp.Description("Optional business knowledge: none (default), summary, or full"))),
 		s.auditToolHandler("faucet_describe_tables", s.handleDescribeTables))
 
 	srv.AddTool(
@@ -93,6 +117,7 @@ func (s *MCPServer) registerTools(srv *server.MCPServer) {
 				mcp.Description("Name of the table to describe"),
 			),
 			mcp.WithArray("include", mcp.Description("Optional sections: columns, primary_key, foreign_keys, indexes, comments, defaults; defaults to all"), mcp.WithStringItems()),
+			mcp.WithString("include_business_context", mcp.Description("Optional business knowledge: none (default), summary, or full")),
 		),
 		s.auditToolHandler("faucet_describe_table", s.handleDescribeTable),
 	)
@@ -291,27 +316,35 @@ func (s *MCPServer) handleListServices(
 	}
 
 	type serviceInfo struct {
-		Name     string `json:"name"`
-		Label    string `json:"label,omitempty"`
-		Driver   string `json:"driver"`
-		IsActive bool   `json:"is_active"`
-		ReadOnly bool   `json:"read_only"`
-		RawSQL   bool   `json:"raw_sql_allowed"`
+		Name            string           `json:"name"`
+		Label           string           `json:"label,omitempty"`
+		Driver          string           `json:"driver"`
+		IsActive        bool             `json:"is_active"`
+		ReadOnly        bool             `json:"read_only"`
+		RawSQL          bool             `json:"raw_sql_allowed"`
+		BusinessContext []map[string]any `json:"business_context,omitempty"`
+	}
+	contextMode, err := parseBusinessContextMode(request)
+	if err != nil {
+		return toolError("%v", err)
 	}
 
 	items := make([]serviceInfo, len(services))
 	for i, svc := range services {
 		items[i] = serviceInfo{
-			Name:     svc.Name,
-			Label:    svc.Label,
-			Driver:   svc.Driver,
-			IsActive: svc.IsActive,
-			ReadOnly: svc.ReadOnly,
-			RawSQL:   svc.RawSQL,
+			Name:            svc.Name,
+			Label:           svc.Label,
+			Driver:          svc.Driver,
+			IsActive:        svc.IsActive,
+			ReadOnly:        svc.ReadOnly,
+			RawSQL:          svc.RawSQL,
+			BusinessContext: s.serviceBusinessContext(ctx, svc.Name, contextMode),
 		}
 	}
-
-	return successJSON(items)
+	if contextMode == "none" {
+		return successJSON(items)
+	}
+	return boundedJSONValue(items)
 }
 
 // handleListTables returns all tables in a service with row counts and column summaries.
@@ -344,19 +377,24 @@ func (s *MCPServer) handleListTables(
 	}
 	limit := clamp(optionalInt(request, "limit", 100), 1, 500)
 	offset := max(0, optionalInt(request, "offset", 0))
-	return s.catalogPage(ctx, conn, serviceName, allowed, limit, offset, optionalBool(request, "include_columns", false))
+	contextMode, err := parseBusinessContextMode(request)
+	if err != nil {
+		return toolError("%v", err)
+	}
+	return s.catalogPage(ctx, conn, serviceName, allowed, limit, offset, optionalBool(request, "include_columns", false), contextMode)
 }
 
 // catalogPage paginates only authorized objects. Both resources and tools
 // must pass the same per-object authorization before expanding columns.
-func (s *MCPServer) catalogPage(ctx context.Context, conn connector.Connector, serviceName string, allowed []connector.CatalogObject, limit, offset int, include bool) (*mcp.CallToolResult, error) {
+func (s *MCPServer) catalogPage(ctx context.Context, conn connector.Connector, serviceName string, allowed []connector.CatalogObject, limit, offset int, include bool, contextMode string) (*mcp.CallToolResult, error) {
 	start, end, total := pageWindow(len(allowed), limit, offset)
 	page := allowed[start:end]
 	type item struct {
-		Schema  string         `json:"schema"`
-		Name    string         `json:"name"`
-		Type    string         `json:"type"`
-		Columns []model.Column `json:"columns,omitempty"`
+		Schema          string           `json:"schema"`
+		Name            string           `json:"name"`
+		Type            string           `json:"type"`
+		Columns         []model.Column   `json:"columns,omitempty"`
+		BusinessContext []map[string]any `json:"business_context,omitempty"`
 	}
 	items := make([]item, 0, len(page))
 
@@ -368,6 +406,9 @@ func (s *MCPServer) catalogPage(ctx context.Context, conn connector.Connector, s
 			if t, e := conn.IntrospectTable(ctx, o.Name); e == nil {
 				it.Columns = t.Columns
 			}
+		}
+		if contextMode != "none" {
+			it.BusinessContext = s.objectBusinessContext(ctx, serviceName, o.Name, "", contextMode)
 		}
 		items = append(items, it)
 	}
@@ -477,6 +518,15 @@ func (s *MCPServer) handleSearchSchema(ctx context.Context, request mcp.CallTool
 	offset := max(0, optionalInt(request, "offset", 0))
 	start, end, total := pageWindow(len(filtered), limit, offset)
 	page := filtered[start:end]
+	contextMode, err := parseBusinessContextMode(request)
+	if err != nil {
+		return toolError("%v", err)
+	}
+	if contextMode != "none" {
+		for i := range page {
+			page[i].BusinessContext = s.objectBusinessContext(ctx, service, page[i].Name, page[i].MatchedColumn, contextMode)
+		}
+	}
 	result := map[string]interface{}{"matches": page, "total": total, "limit": limit, "offset": start, "has_more": end < total}
 	if end < total {
 		result["next_offset"] = end
@@ -518,9 +568,14 @@ func (s *MCPServer) handleDescribeTables(ctx context.Context, request mcp.CallTo
 		}
 	}
 	type item struct {
-		Name   string             `json:"table"`
-		Status string             `json:"status"`
-		Schema *model.TableSchema `json:"schema,omitempty"`
+		Name            string             `json:"table"`
+		Status          string             `json:"status"`
+		Schema          *model.TableSchema `json:"schema,omitempty"`
+		BusinessContext []map[string]any   `json:"business_context,omitempty"`
+	}
+	contextMode, err := parseBusinessContextMode(request)
+	if err != nil {
+		return toolError("%v", err)
 	}
 	items := make([]item, len(names))
 	permitted := make([]bool, len(names))
@@ -555,6 +610,9 @@ func (s *MCPServer) handleDescribeTables(ctx context.Context, request mcp.CallTo
 			continue
 		}
 		items[i] = item{Name: name, Status: "ok", Schema: table}
+		if contextMode != "none" {
+			items[i].BusinessContext = s.objectBusinessContext(ctx, service, canonicalNames[i], "", contextMode)
+		}
 	}
 	return boundedJSON(map[string]interface{}{"tables": items, "returned": len(items)})
 }
@@ -591,6 +649,13 @@ func (s *MCPServer) handleDescribeTable(
 	sections := optionalStringSlice(request, "include")
 	if err := filterSchemaSections(table, sections); err != nil {
 		return toolError("%v", err)
+	}
+	contextMode, err := parseBusinessContextMode(request)
+	if err != nil {
+		return toolError("%v", err)
+	}
+	if contextMode != "none" {
+		table.BusinessContext = s.objectBusinessContext(ctx, serviceName, canonicalTable, "", contextMode)
 	}
 	return boundedJSONValue(table)
 }

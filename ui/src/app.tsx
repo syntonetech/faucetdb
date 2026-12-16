@@ -11,6 +11,7 @@ import { SchemaExplorer } from './pages/SchemaExplorer';
 import { ApiExplorer } from './pages/ApiExplorer';
 import { Roles } from './pages/Roles';
 import { ApiKeys } from './pages/ApiKeys';
+import { BusinessKnowledge } from './pages/BusinessKnowledge';
 import { Settings } from './pages/Settings';
 import { MCP } from './pages/MCP';
 import { Setup } from './pages/Setup';
@@ -23,6 +24,7 @@ const TITLES: Record<string, string> = {
   '/': 'navigation.overview',
   '/services': 'navigation.services',
   '/schema': 'navigation.schema',
+  '/business-knowledge': 'navigation.knowledge',
   '/api-explorer': 'navigation.apiExplorer',
   '/roles': 'navigation.roles',
   '/api-keys': 'navigation.apiKeys',
@@ -154,6 +156,7 @@ export function App() {
               <Route path="/" component={Dashboard} />
               <Route path="/services" component={Services} />
               <Route path="/schema" component={SchemaExplorer} />
+              <Route path="/business-knowledge" component={BusinessKnowledge} />
               <Route path="/api-explorer" component={ApiExplorer} />
               <Route path="/roles" component={Roles} />
               <Route path="/api-keys" component={ApiKeys} />

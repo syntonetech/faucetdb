@@ -805,7 +805,9 @@ function RuleEditor({ index, rule, services, tables, onChange, onRemove }: {
 
   const tableList = Array.isArray(tables) ? tables : [];
   const tableHint =
-    tables === 'loading'
+    rule.component.trim() === '_knowledge' || rule.component.trim().startsWith('_knowledge/')
+      ? t('roles.knowledgeHint')
+      : tables === 'loading'
       ? t('roles.loadingTables')
       : tables === 'error'
         ? t('roles.tablesLoadFailed')

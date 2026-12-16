@@ -206,6 +206,24 @@ func (s *Server) setupRouter() {
 					r.Delete("/{serviceName}/{tableName}", contractHandler.UnlockTable)
 					r.Post("/{serviceName}/{tableName}/promote", contractHandler.PromoteTable)
 				})
+
+				// Business knowledge is maintained through the existing Admin
+				// session only. MCP API keys never receive write routes.
+				knowledgeHandler := handler.NewKnowledgeHandler(s.store, s.registry)
+				r.Route("/knowledge/service/{serviceName}", func(r chi.Router) {
+					r.Get("/items", knowledgeHandler.List)
+					r.Post("/items", knowledgeHandler.Create)
+					r.Get("/items/{id}", knowledgeHandler.Get)
+					r.Put("/items/{id}", knowledgeHandler.Update)
+					r.Delete("/items/{id}", knowledgeHandler.Delete)
+					r.Patch("/items/{id}/targets", knowledgeHandler.Retarget)
+					r.Post("/imports/validate", knowledgeHandler.ImportPreview)
+					r.Post("/imports", knowledgeHandler.ImportApply)
+					r.Get("/export", knowledgeHandler.Export)
+					r.Post("/review/preview", knowledgeHandler.ReviewPreview)
+					r.Post("/review", knowledgeHandler.ReviewApply)
+					r.Post("/drift-scan", knowledgeHandler.DriftScan)
+				})
 			})
 		})
 

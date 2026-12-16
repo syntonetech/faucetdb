@@ -18,6 +18,7 @@ const NAV: { heading?: string; items: NavItem[] }[] = [
     items: [
       { path: '/services', labelKey: 'navigation.services', icon: 'database' },
       { path: '/schema', labelKey: 'navigation.schema', icon: 'table' },
+      { path: '/business-knowledge', labelKey: 'navigation.knowledge', icon: 'book' },
       { path: '/api-explorer', labelKey: 'navigation.apiExplorer', icon: 'terminal' },
     ],
   },

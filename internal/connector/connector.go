@@ -130,9 +130,10 @@ type CatalogObject struct {
 // SchemaMatch is a metadata-only search result; it never contains business rows.
 type SchemaMatch struct {
 	CatalogObject
-	MatchedColumn string `json:"matched_column,omitempty"`
-	MatchReason   string `json:"match_reason"`
-	Comment       string `json:"comment,omitempty"`
+	MatchedColumn   string           `json:"matched_column,omitempty"`
+	MatchReason     string           `json:"match_reason"`
+	Comment         string           `json:"comment,omitempty"`
+	BusinessContext []map[string]any `json:"business_context,omitempty"`
 }
 
 // SchemaCatalog is optionally implemented by connectors with native paged catalogs.

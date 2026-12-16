@@ -75,6 +75,39 @@ export async function apiFetch<T = any>(path: string, options: ApiOptions = {}):
   return response.json();
 }
 
+/** Sends an already serialized JSON document without parsing/re-encoding it.
+ * Used for large schema-versioned knowledge files so a 32 MiB import does not
+ * create extra full-size string and object copies in the browser. */
+export async function apiFetchRaw<T = any>(path: string, body: BodyInit, method = 'POST'): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      method,
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
+      body,
+    });
+  } catch (err) {
+    if ((err as Error)?.name === 'AbortError') throw err;
+    throw new ApiError('Faucet is not reachable. Check that the server is running.', 0);
+  }
+  if (!response.ok) {
+    let message = `${response.status} ${response.statusText}`.trim();
+    try {
+      const errBody = await response.json();
+      if (errBody?.error?.message) message = errBody.error.message;
+    } catch {
+      // Keep the status text.
+    }
+    if (response.status === 401 && sessionToken()) {
+      localStorage.removeItem('faucet_session');
+      window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+    }
+    throw new ApiError(message, response.status);
+  }
+  if (response.status === 204) return undefined as T;
+  return response.json();
+}
+
 export function errorMessage(err: unknown, fallback = 'Something went wrong'): string {
   return err instanceof Error && err.message ? err.message : fallback;
 }

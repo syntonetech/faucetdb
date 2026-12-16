@@ -416,6 +416,125 @@ func TestSystemEndpoints_APIKeyNotAdmin(t *testing.T) {
 	assertStatus(t, rr, http.StatusForbidden)
 }
 
+func TestKnowledgeManagementIsAdminOnlyAndReviewIsServerOwned(t *testing.T) {
+	env := newTestEnv(t)
+	admin := env.seedAdmin(t)
+	token := env.adminToken(t)
+	ctx := context.Background()
+	serviceConfig := &model.ServiceConfig{Name: "knowledge-test", Driver: "sqlite", DSN: ":memory:", IsActive: true}
+	if err := env.store.CreateService(ctx, serviceConfig); err != nil {
+		t.Fatal(err)
+	}
+	role := &model.Role{Name: "knowledge-reader", IsActive: true}
+	if err := env.store.CreateRole(ctx, role); err != nil {
+		t.Fatal(err)
+	}
+	apiKey := "faucet_knowledge_test_key_123456789"
+	if err := env.store.CreateAPIKey(ctx, &model.APIKey{KeyHash: config.HashAPIKey(apiKey), KeyPrefix: apiKey[:15], Label: "knowledge test", RoleID: role.ID, IsActive: true}); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/system/knowledge/service/knowledge-test"
+	assertStatus(t, env.doAPIKey(t, "GET", path+"/items", nil, apiKey), http.StatusForbidden)
+
+	makeItem := func(key, title string) map[string]any {
+		return map[string]any{
+			"key": key, "kind": "A", "locale": "zh-CN", "title": title, "description": "数据源用途说明",
+			"targets": []any{}, "sensitivity": "internal", "source": map[string]any{"type": "manual"},
+			"payload_schema_version": "1.0.0",
+			"payload":                map[string]any{"system_name": "Knowledge test", "chinese_name": "知识测试", "purpose": "审核流程", "scope": "测试数据源", "naming_rules": []any{}, "query_cautions": []any{}},
+		}
+	}
+	items := []any{makeItem("invoice-term", "发票业务术语"), makeItem("staff-term", "员工业务术语")}
+	file := map[string]any{
+		"format": "faucet.business-knowledge", "schema_version": "1.0.0", "exported_at": time.Now().UTC().Format(time.RFC3339Nano),
+		"service": map[string]any{"name": serviceConfig.Name, "driver": serviceConfig.Driver, "schema_name": serviceConfig.Schema}, "items": items,
+	}
+	spoof := map[string]any{}
+	for key, value := range file {
+		spoof[key] = value
+	}
+	spoofItems := []any{makeItem("spoofed-review", "伪造审核状态")}
+	spoofItems[0].(map[string]any)["reviewer_admin_id"] = admin.ID
+	spoof["items"] = spoofItems
+	spoofBytes, _ := json.Marshal(spoof)
+	assertStatus(t, env.doAuth(t, "POST", path+"/imports/validate", bytes.NewReader(spoofBytes), token), http.StatusUnprocessableEntity)
+
+	fileBytes, err := json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview := env.doAuth(t, "POST", path+"/imports/validate", bytes.NewReader(fileBytes), token)
+	assertStatus(t, preview, http.StatusOK)
+	var importResult struct {
+		PlanToken  string `json:"plan_token"`
+		FileSHA256 string `json:"file_sha256"`
+	}
+	decodeJSON(t, preview, &importResult)
+	if importResult.PlanToken == "" || importResult.FileSHA256 == "" {
+		t.Fatal("import preview did not return a plan token and digest")
+	}
+	apply := env.doAuth(t, "POST", path+"/imports", jsonBody(t, map[string]any{"plan_token": importResult.PlanToken, "file_sha256": importResult.FileSHA256, "approve": true}), token)
+	assertStatus(t, apply, http.StatusOK)
+	for _, key := range []string{"invoice-term", "staff-term"} {
+		record, err := env.store.GetKnowledgeByKey(ctx, serviceConfig.ID, key, "zh-CN")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if record.ReviewStatus != "verified" || record.ReviewerAdminID == nil || *record.ReviewerAdminID != admin.ID || record.ReviewedAt == nil {
+			t.Fatalf("import approval metadata was not server-generated for %s: %+v", key, record)
+		}
+	}
+	duplicateFile := map[string]any{
+		"format": "faucet.business-knowledge", "schema_version": "1.0.0", "exported_at": time.Now().UTC().Format(time.RFC3339Nano),
+		"service": map[string]any{"name": serviceConfig.Name, "driver": serviceConfig.Driver, "schema_name": serviceConfig.Schema},
+		"items":   []any{makeItem("invoice-term-copy", "发票业务术语")},
+	}
+	duplicateBytes, err := json.Marshal(duplicateFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	duplicatePreview := env.doAuth(t, "POST", path+"/imports/validate", bytes.NewReader(duplicateBytes), token)
+	assertStatus(t, duplicatePreview, http.StatusOK)
+	var duplicateResult struct {
+		Items []struct {
+			Key                 string `json:"key"`
+			DuplicateCandidates []struct {
+				ID  int64  `json:"id"`
+				Key string `json:"key"`
+			} `json:"duplicate_candidates"`
+		} `json:"items"`
+	}
+	decodeJSON(t, duplicatePreview, &duplicateResult)
+	if len(duplicateResult.Items) != 1 || duplicateResult.Items[0].Key != "invoice-term-copy" || len(duplicateResult.Items[0].DuplicateCandidates) != 1 || duplicateResult.Items[0].DuplicateCandidates[0].Key != "invoice-term" || duplicateResult.Items[0].DuplicateCandidates[0].ID <= 0 {
+		t.Fatalf("key-independent duplicate candidate missing from preview: %+v", duplicateResult.Items)
+	}
+	var review struct {
+		PlanToken string `json:"plan_token"`
+		Count     int    `json:"count"`
+	}
+	preview = env.doAuth(t, "POST", path+"/review/preview", jsonBody(t, map[string]any{"action": "revoke", "q": "发票"}), token)
+	assertStatus(t, preview, http.StatusOK)
+	decodeJSON(t, preview, &review)
+	if review.Count != 1 {
+		t.Fatalf("query-scoped review selected %d records, want 1", review.Count)
+	}
+	assertStatus(t, env.doAuth(t, "POST", path+"/review", jsonBody(t, map[string]any{"plan_token": review.PlanToken}), token), http.StatusOK)
+	revoked, err := env.store.GetKnowledgeByKey(ctx, serviceConfig.ID, "invoice-term", "zh-CN")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if revoked.ReviewStatus != "revoked" || revoked.ReviewerAdminID == nil || *revoked.ReviewerAdminID != admin.ID || revoked.ReviewedAt == nil {
+		t.Fatalf("revocation actor/time were not server-generated: %+v", revoked)
+	}
+	untouched, err := env.store.GetKnowledgeByKey(ctx, serviceConfig.ID, "staff-term", "zh-CN")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if untouched.ReviewStatus != "verified" {
+		t.Fatalf("query scope changed an unrelated record: %s", untouched.ReviewStatus)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Service management tests
 // ---------------------------------------------------------------------------
@@ -1573,22 +1692,24 @@ func TestMCPEndpoint_E2E_FullProtocolFlow(t *testing.T) {
 		t.Fatalf("ListTools: %v", err)
 	}
 
-	if len(toolsResult.Tools) != 10 {
-		t.Errorf("got %d tools, want 10", len(toolsResult.Tools))
+	if len(toolsResult.Tools) != 12 {
+		t.Errorf("got %d tools, want 12", len(toolsResult.Tools))
 	}
 
 	// Verify expected tool names are present
 	expectedTools := map[string]bool{
-		"faucet_list_services":   false,
-		"faucet_list_tables":     false,
-		"faucet_search_schema":   false,
-		"faucet_describe_table":  false,
-		"faucet_describe_tables": false,
-		"faucet_query":           false,
-		"faucet_insert":          false,
-		"faucet_update":          false,
-		"faucet_delete":          false,
-		"faucet_raw_sql":         false,
+		"faucet_list_services":    false,
+		"faucet_list_tables":      false,
+		"faucet_search_schema":    false,
+		"faucet_describe_table":   false,
+		"faucet_describe_tables":  false,
+		"faucet_query":            false,
+		"faucet_insert":           false,
+		"faucet_update":           false,
+		"faucet_delete":           false,
+		"faucet_raw_sql":          false,
+		"faucet_search_knowledge": false,
+		"faucet_get_knowledge":    false,
 	}
 	for _, tool := range toolsResult.Tools {
 		if _, ok := expectedTools[tool.Name]; ok {
@@ -1783,8 +1904,8 @@ func TestMCPEndpoint_E2E_APIKeyAuth(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools with API key: %v", err)
 	}
-	if len(toolsResult.Tools) != 10 {
-		t.Errorf("got %d tools via API key, want 10", len(toolsResult.Tools))
+	if len(toolsResult.Tools) != 12 {
+		t.Errorf("got %d tools via API key, want 12", len(toolsResult.Tools))
 	}
 }
 
