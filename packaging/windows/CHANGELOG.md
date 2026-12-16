@@ -4,7 +4,7 @@
 
 - Added versioned A–E business knowledge management in SQLite v9, including Admin-only maintenance, revision checks, audit history, import preview, exact duplicate candidates, batch review/revocation, object drift handling, and JSON export.
 - Added the bilingual embedded knowledge UI and two read-only MCP tools (`faucet_search_knowledge`, `faucet_get_knowledge`); five catalog tools can opt into authorized knowledge context. MCP response budget remains 1 MiB.
-- Added the 1.0.0 JSON Schema, full A–E example, and external Agent/Admin API handbook to the Windows candidate archive.
+- Added the 1.0.0 JSON Schema, full A–E example, external Agent/Admin API handbook, and machine-readable build record to the Windows candidate archive.
 - Updated kin-openapi, MySQL Driver, httprate, JWT/v5, x/term, and the independently protocol-tested MCP-Go protocol library. SQL Server Driver, Snowflake Driver, npm batch updates, and upstream changes remain out of this candidate.
 
 ## Added and improved

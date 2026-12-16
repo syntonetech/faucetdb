@@ -180,6 +180,37 @@ try {
         }
         [IO.File]::WriteAllText($buildDevSbomPath, ($buildDevBom | ConvertTo-Json -Depth 100), [Text.UTF8Encoding]::new($false))
         [IO.File]::WriteAllText($runtimeSbomPath, ($runtimeBom | ConvertTo-Json -Depth 100), [Text.UTF8Encoding]::new($false))
+        Remove-Item -LiteralPath $runtimeInputPath -Force
+
+        $goVersion = (& (Join-Path $goBin 'go.exe') version).Trim()
+        $nodeVersion = (& (Join-Path $nodeBin 'node.exe') --version).Trim()
+        $npmVersion = (& $npm --version).Trim()
+        $osvVersion = ((& $osv --version 2>&1) -join "`n").Trim()
+        $buildRecord = [ordered]@{
+            format = 'faucet.windows-build-record'
+            record_version = '1.0.0'
+            version = $releaseVersion
+            git_commit = $commit
+            build_time = $built
+            target = 'windows/amd64'
+            cgo_enabled = '0'
+            tools = @{ go = $goVersion; node = $nodeVersion; npm = $npmVersion; osv_scanner = $osvVersion }
+            steps = @(
+                'npm ci (ui)',
+                'npm run build (ui)',
+                'go build -trimpath -buildvcs=false -ldflags "-s -w -X main.version=<version> -X main.commit=<commit> -X main.date=<build_time>" -o faucet.exe ./cmd/faucet',
+                'OSV Scanner recursive source scan with all packages -> sbom-build-dev.cdx.json',
+                'OSV Scanner target Go package graph plus non-dev npm dependencies -> sbom-runtime.cdx.json'
+            )
+            outputs = @{
+                executable = @{ name = $exeName; sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $exePath).Hash.ToLowerInvariant() }
+                runtime_sbom = @{ name = $runtimeSbomName; components = $runtimeBom.components.Count; vulnerabilities = $runtimeBom.vulnerabilities.Count; sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $runtimeSbomPath).Hash.ToLowerInvariant() }
+                build_dev_sbom = @{ name = $buildDevSbomName; components = $buildDevBom.components.Count; vulnerabilities = $buildDevBom.vulnerabilities.Count; vulnerability_ids = @($buildDevBom.vulnerabilities | ForEach-Object { $_.id }); sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $buildDevSbomPath).Hash.ToLowerInvariant() }
+                zip = @{ name = $zipName; sha256 = 'See the adjacent .sha256 sidecar and checksums.txt (the ZIP contains this record).' }
+            }
+        }
+        $buildRecordPath = Join-Path $stageDir 'build-record.json'
+        [IO.File]::WriteAllText($buildRecordPath, ($buildRecord | ConvertTo-Json -Depth 20), [Text.UTF8Encoding]::new($false))
 
         $checksums = foreach ($file in (Get-ChildItem -LiteralPath $stageDir -File | Sort-Object Name)) {
             $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash.ToLowerInvariant()
@@ -193,7 +224,7 @@ try {
         Compress-Archive -Path (Join-Path $stageDir '*') -DestinationPath $zipPath -CompressionLevel Optimal
 
         Copy-Item -LiteralPath $exePath -Destination (Join-Path $releaseRoot $exeName)
-        Copy-Item -LiteralPath $runtimeSbomPath,$buildDevSbomPath,(Join-Path $stageDir 'git-commit.txt'),(Join-Path $stageDir 'CHANGELOG.md'),(Join-Path $stageDir 'checksums.txt') -Destination $releaseRoot
+        Copy-Item -LiteralPath $runtimeSbomPath,$buildDevSbomPath,$buildRecordPath,(Join-Path $stageDir 'git-commit.txt'),(Join-Path $stageDir 'CHANGELOG.md'),(Join-Path $stageDir 'checksums.txt') -Destination $releaseRoot
         $exeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $releaseRoot $exeName)).Hash.ToLowerInvariant()
         $zipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash.ToLowerInvariant()
         "$exeHash  $exeName" | Set-Content -Encoding ascii (Join-Path $releaseRoot ($exeName + '.sha256'))
