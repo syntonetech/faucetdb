@@ -1,9 +1,17 @@
+param(
+    [string]$ReleaseRoot = ''
+)
+
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $workspaceRoot = (Resolve-Path (Join-Path $repoRoot '..')).Path
 $releaseVersion = 'v0.1.15-syntone.6.4'
 $releaseName = 'faucet_v0.1.15-syntone.6.4_windows_amd64'
-$releaseRoot = Join-Path $workspaceRoot 'Releases\Faucet-v0.1.15-syntone.6.4'
+if ([string]::IsNullOrWhiteSpace($ReleaseRoot)) {
+    $releaseRoot = Join-Path $workspaceRoot 'Releases\Faucet-v0.1.15-syntone.6.4'
+} else {
+    $releaseRoot = [IO.Path]::GetFullPath($ReleaseRoot)
+}
 $stageBase = Join-Path $workspaceRoot 'Releases\.staging'
 $stageDir = Join-Path $stageBase ($releaseName + '-' + [Guid]::NewGuid().ToString('N'))
 $toolRoot = Join-Path $workspaceRoot 'MCP-Public-Security\Tools'
