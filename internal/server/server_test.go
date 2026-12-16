@@ -348,6 +348,7 @@ func TestSystemEndpoints_Unauthenticated(t *testing.T) {
 		{"POST", "/api/v1/system/admin"},
 		{"GET", "/api/v1/system/api-key"},
 		{"POST", "/api/v1/system/api-key"},
+		{"PUT", "/api/v1/system/api-key/1"},
 	}
 
 	for _, ep := range endpoints {
@@ -410,6 +411,8 @@ func TestSystemEndpoints_APIKeyNotAdmin(t *testing.T) {
 	rr := env.doAPIKey(t, "GET", "/api/v1/system/service", nil, rawKey)
 	assertStatus(t, rr, http.StatusForbidden)
 	rr = env.doAPIKey(t, "POST", "/api/v1/system/service/discover-databases", jsonBody(t, map[string]interface{}{"driver": "mssql"}), rawKey)
+	assertStatus(t, rr, http.StatusForbidden)
+	rr = env.doAPIKey(t, "PUT", "/api/v1/system/api-key/1", jsonBody(t, map[string]interface{}{"label": "attacker"}), rawKey)
 	assertStatus(t, rr, http.StatusForbidden)
 }
 

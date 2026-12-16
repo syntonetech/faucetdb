@@ -20,6 +20,7 @@ export interface DbForm {
   name: string;
   /** Once the user edits the API name we stop deriving it from the database. */
   nameEdited: boolean;
+  description: string;
   host: string;
   port: string;
   database: string;
@@ -53,6 +54,7 @@ export function emptyDbForm(engine: EngineId = 'postgres'): DbForm {
     mode: 'fields',
     name: '',
     nameEdited: false,
+    description: '',
     host: engine === 'snowflake' || engine === 'sqlite' ? '' : 'localhost',
     port: '',
     database: '',
@@ -86,6 +88,7 @@ export interface ServiceRecord {
   id: number;
   name: string;
   label?: string;
+  description?: string;
   driver: string;
   schema?: string;
   read_only: boolean;
@@ -113,6 +116,7 @@ export function dbFormFromService(svc: ServiceRecord): DbForm {
     ...emptyDbForm(engine),
     name: svc.name,
     nameEdited: true,
+    description: svc.description || '',
     host: c.host || '',
     port: c.port ? String(c.port) : '',
     database: c.database || '',
@@ -193,6 +197,7 @@ export function dbFormToRequest(f: DbForm) {
   const engine = engineById(f.engine);
   const body: Record<string, unknown> = {
     name: f.name.trim(),
+    description: f.description.trim(),
     driver: engine.driver,
     read_only: f.readOnly,
     raw_sql_allowed: f.rawSql,
@@ -335,7 +340,7 @@ export function ConnectionForm({ form, onChange, errors, editing = false, showAd
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [pastedHint, setPastedHint] = useState(false);
   const ids = {
-    name: useId('name'), host: useId('host'), port: useId('port'), db: useId('db'), user: useId('user'), pass: useId('pass'),
+    name: useId('name'), description: useId('description'), host: useId('host'), port: useId('port'), db: useId('db'), user: useId('user'), pass: useId('pass'),
     ssl: useId('ssl'), path: useId('path'), account: useId('acct'), wh: useId('wh'), role: useId('role'), schema: useId('schema'),
     key: useId('key'), dsn: useId('dsn'),
     maxOpen: useId('max-open'), maxIdle: useId('max-idle'), lifetime: useId('lifetime'), idleTime: useId('idle-time'),
@@ -362,6 +367,7 @@ export function ConnectionForm({ form, onChange, errors, editing = false, showAd
       ...fresh,
       name: form.name,
       nameEdited: form.nameEdited,
+      description: form.description,
       host: engineById(id).kind === 'network' ? form.host || fresh.host : '',
       database: engineById(id).kind === 'file' ? '' : form.database,
       username: form.username,
@@ -576,6 +582,16 @@ export function ConnectionForm({ form, onChange, errors, editing = false, showAd
             invalid={!!errors.name}
             spellcheck={false}
             autocomplete="off"
+          />
+        </Field>
+        <Field label={t('database.descriptionField')} htmlFor={ids.description} hint={t('database.descriptionHelp')}>
+          <Textarea
+            id={ids.description}
+            value={form.description}
+            onValue={(description) => set({ description })}
+            placeholder={t('database.descriptionPlaceholder')}
+            rows={3}
+            maxLength={500}
           />
         </Field>
       </section>

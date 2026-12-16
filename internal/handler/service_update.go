@@ -76,6 +76,13 @@ func (h *SystemHandler) UpdateService(w http.ResponseWriter, r *http.Request) {
 	if updates.Label != "" {
 		existing.Label = updates.Label
 	}
+	if present["description"] {
+		existing.Description, err = normalizeAdminDescription(updates.Description)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 	if updates.Driver != "" {
 		existing.Driver = updates.Driver
 	}

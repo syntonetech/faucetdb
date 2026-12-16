@@ -39,6 +39,7 @@ test('new data source exposes resource defaults and sends edited seconds to the 
   await page.goto('/services?add=1');
   await expect(page.getByRole('heading', { name: 'Add a database' })).toBeVisible();
   await page.getByLabel('API name').fill('analytics');
+  await page.getByLabel('Description').fill('华东区域的销售分析库');
   await page.getByRole('button', { name: 'Access and schema options' }).click();
 
   await expect(page.getByLabel('Maximum open connections')).toHaveValue('10');
@@ -69,5 +70,6 @@ test('new data source exposes resource defaults and sends edited seconds to the 
     default_query_timeout_seconds: 45,
     max_query_timeout_seconds: 90,
   });
+  expect(created?.description).toBe('华东区域的销售分析库');
   await expect(page.getByText('analytics', { exact: true })).toBeVisible();
 });

@@ -170,6 +170,7 @@ export function Services() {
                       {engine.label}
                       {where && <><span>{t('services.locationPrefix')}</span> <span class="font-mono">{where}</span></>}
                     </p>
+                    {svc.description && <p class="text-sm text-fg-muted mt-1 whitespace-pre-wrap break-words">{svc.description}</p>}
                     <div class="flex items-center gap-1 mt-2 -ml-0.5">
                       <code class="text-[12.5px] text-fg-muted truncate">{endpoint}</code>
                       <CopyButton text={endpoint} label={t('services.copyUrl')} />

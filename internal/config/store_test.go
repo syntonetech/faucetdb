@@ -2,10 +2,14 @@ package config
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/faucetdb/faucet/internal/model"
+	"github.com/jmoiron/sqlx"
 )
 
 func newTestStore(t *testing.T) *Store {
@@ -24,13 +28,14 @@ func TestServiceCRUD(t *testing.T) {
 
 	// Create
 	svc := &model.ServiceConfig{
-		Name:     "testdb",
-		Label:    "Test Database",
-		Driver:   "postgres",
-		DSN:      "postgres://localhost/test",
-		Schema:   "public",
-		IsActive: true,
-		Pool:     model.DefaultPoolConfig(),
+		Name:        "testdb",
+		Label:       "Test Database",
+		Description: "华东区域的订单库",
+		Driver:      "postgres",
+		DSN:         "postgres://localhost/test",
+		Schema:      "public",
+		IsActive:    true,
+		Pool:        model.DefaultPoolConfig(),
 	}
 	if err := s.CreateService(ctx, svc); err != nil {
 		t.Fatalf("CreateService: %v", err)
@@ -49,6 +54,9 @@ func TestServiceCRUD(t *testing.T) {
 	}
 	if got.Driver != "postgres" {
 		t.Errorf("got driver %q, want %q", got.Driver, "postgres")
+	}
+	if got.Description != "华东区域的订单库" {
+		t.Errorf("got description %q, want Chinese description round trip", got.Description)
 	}
 
 	// GetServiceByName
@@ -71,12 +79,16 @@ func TestServiceCRUD(t *testing.T) {
 
 	// Update
 	svc.Label = "Updated Label"
+	svc.Description = ""
 	if err := s.UpdateService(ctx, svc); err != nil {
 		t.Fatalf("UpdateService: %v", err)
 	}
 	got3, _ := s.GetService(ctx, svc.ID)
 	if got3.Label != "Updated Label" {
 		t.Errorf("got label %q, want %q", got3.Label, "Updated Label")
+	}
+	if got3.Description != "" {
+		t.Errorf("got description %q, want cleared description", got3.Description)
 	}
 
 	// Delete
@@ -221,12 +233,15 @@ func TestAPIKeyCRUD(t *testing.T) {
 	hash := HashAPIKey(rawKey)
 
 	key := &model.APIKey{
-		KeyHash:   hash,
-		KeyPrefix: rawKey[:8],
-		Label:     "Test Key",
-		RoleID:    role.ID,
-		IsActive:  true,
+		KeyHash:     hash,
+		KeyPrefix:   rawKey[:8],
+		Label:       "Test Key",
+		Description: "财务报表只读密钥",
+		RoleID:      role.ID,
+		IsActive:    true,
 	}
+	expiresAt := time.Now().UTC().Add(24 * time.Hour)
+	key.ExpiresAt = &expiresAt
 	if err := s.CreateAPIKey(ctx, key); err != nil {
 		t.Fatalf("CreateAPIKey: %v", err)
 	}
@@ -239,6 +254,9 @@ func TestAPIKeyCRUD(t *testing.T) {
 	if got.Label != "Test Key" {
 		t.Errorf("got label %q, want %q", got.Label, "Test Key")
 	}
+	if got.Description != "财务报表只读密钥" {
+		t.Errorf("got description %q, want Chinese description", got.Description)
+	}
 	if got.RoleID != role.ID {
 		t.Errorf("got role ID %d, want %d", got.RoleID, role.ID)
 	}
@@ -250,6 +268,23 @@ func TestAPIKeyCRUD(t *testing.T) {
 	}
 	if len(keys) != 1 {
 		t.Errorf("got %d keys, want 1", len(keys))
+	}
+
+	// Updating display metadata must keep the secret identity and authorization intact.
+	got.Label = "Renamed finance key"
+	got.Description = "华东财务团队的月报密钥"
+	if err := s.UpdateAPIKeyDetails(ctx, got); err != nil {
+		t.Fatalf("UpdateAPIKeyDetails: %v", err)
+	}
+	updated, err := s.GetAPIKeyByID(ctx, key.ID)
+	if err != nil {
+		t.Fatalf("GetAPIKeyByID: %v", err)
+	}
+	if updated.Label != "Renamed finance key" || updated.Description != "华东财务团队的月报密钥" {
+		t.Errorf("updated key metadata = (%q, %q)", updated.Label, updated.Description)
+	}
+	if updated.ID != key.ID || updated.KeyHash != hash || updated.KeyPrefix != key.KeyPrefix || updated.RoleID != role.ID || !updated.IsActive || updated.ExpiresAt == nil || !updated.ExpiresAt.Equal(expiresAt) {
+		t.Errorf("metadata edit changed key identity or authorization: %+v", updated)
 	}
 
 	// UpdateAPIKeyLastUsed
@@ -566,6 +601,108 @@ func TestPoolConfigRoundTrip(t *testing.T) {
 	}
 	if again.Pool != got.Pool || again.Timeouts != got.Timeouts {
 		t.Fatalf("repeated migration changed persisted resource config: pool=%+v timeout=%+v", again.Pool, again.Timeouts)
+	}
+}
+
+func TestV6MigrationRollbackRequiresPreUpgradeDatabaseBackup(t *testing.T) {
+	dataDir := t.TempDir()
+	s, err := NewStore(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := &model.ServiceConfig{
+		Name: "rollback", Driver: "postgres", DSN: "postgres://localhost/test", Schema: "public", IsActive: true,
+		Pool: model.DefaultPoolConfig(), Timeouts: model.DefaultTimeoutConfig("postgres"), PoolConfigVersion: 1,
+	}
+	if err := s.CreateService(context.Background(), svc); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	dbPath := filepath.Join(dataDir, "faucet.db")
+	legacyDB, err := sqlx.Connect("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, column := range []string{"description", "pool_config_version", "max_query_timeout_ms", "default_query_timeout_ms", "connect_timeout_ms"} {
+		if _, err := legacyDB.Exec("ALTER TABLE services DROP COLUMN " + column); err != nil {
+			_ = legacyDB.Close()
+			t.Fatalf("prepare .6.3 schema without %s: %v", column, err)
+		}
+	}
+	if _, err := legacyDB.Exec("ALTER TABLE api_keys DROP COLUMN description"); err != nil {
+		_ = legacyDB.Close()
+		t.Fatalf("prepare .6.3 api_keys schema without description: %v", err)
+	}
+	if err := legacyDB.Close(); err != nil {
+		t.Fatal(err)
+	}
+	preUpgrade, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	upgraded, err := NewStore(dataDir)
+	if err != nil {
+		t.Fatalf("run .6.4 migrations: %v", err)
+	}
+	if _, err := upgraded.GetServiceByName(context.Background(), svc.Name); err != nil {
+		t.Fatalf("read migrated service: %v", err)
+	}
+	if err := upgraded.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// The .6.3 serviceRow is intentionally modeled with its baseline columns.
+	// SELECT * against the migrated table fails until the pre-upgrade DB is
+	// restored; this is why rollback is EXE plus a consistent Data backup.
+	type serviceRow63 struct {
+		ID                int64     `db:"id"`
+		Name              string    `db:"name"`
+		Label             string    `db:"label"`
+		Driver            string    `db:"driver"`
+		DSN               string    `db:"dsn"`
+		PrivateKeyPath    string    `db:"private_key_path"`
+		SchemaName        string    `db:"schema_name"`
+		ReadOnly          bool      `db:"read_only"`
+		RawSQLAllowed     bool      `db:"raw_sql_allowed"`
+		IsActive          bool      `db:"is_active"`
+		SchemaLock        string    `db:"schema_lock"`
+		MaxOpenConns      int       `db:"max_open_conns"`
+		MaxIdleConns      int       `db:"max_idle_conns"`
+		ConnMaxLifetimeMs int64     `db:"conn_max_lifetime_ms"`
+		ConnMaxIdleTimeMs int64     `db:"conn_max_idle_time_ms"`
+		CreatedAt         time.Time `db:"created_at"`
+		UpdatedAt         time.Time `db:"updated_at"`
+	}
+	newDB, err := sqlx.Connect("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legacyRow serviceRow63
+	err = newDB.Get(&legacyRow, "SELECT * FROM services WHERE id = ?", svc.ID)
+	_ = newDB.Close()
+	if err == nil || !strings.Contains(err.Error(), "missing destination name") {
+		t.Fatalf(".6.3 scan against migrated schema error=%v, want missing-column mapping error", err)
+	}
+
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if err := os.Remove(dbPath + suffix); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(dbPath, preUpgrade, 0600); err != nil {
+		t.Fatal(err)
+	}
+	restoredDB, err := sqlx.Connect("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restoredDB.Close()
+	if err := restoredDB.Get(&legacyRow, "SELECT * FROM services WHERE id = ?", svc.ID); err != nil {
+		t.Fatalf(".6.3 scan after restoring pre-upgrade DB backup: %v", err)
 	}
 }
 

@@ -15,6 +15,7 @@ import {
   Select,
   Skeleton,
   Tag,
+  Textarea,
   copyText,
   useId,
 } from '../components/ui';
@@ -28,6 +29,7 @@ import type { TranslationFunction } from '../i18n';
 interface ApiKey {
   id: number;
   label: string;
+  description: string;
   key_prefix: string;
   role_id: number;
   role_name?: string;
@@ -56,6 +58,7 @@ interface CreatedKey {
   api_key: string;
   key_prefix: string;
   label: string;
+  description: string;
   role_id: number;
   expires_at?: string | null;
 }
@@ -173,6 +176,7 @@ export function ApiKeys() {
   const [services, setServices] = useState<ServiceRecord[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [modal, setModal] = useState<{ open: boolean; roleId?: number }>({ open: false });
+  const [editingKey, setEditingKey] = useState<ApiKey | null>(null);
   const [showRevoked, setShowRevoked] = useState(false);
   const [flash, setFlash] = useState<number | null>(null);
 
@@ -305,6 +309,7 @@ export function ApiKeys() {
                       {!k.is_active ? <Tag>{t('apiKeys.revokedStatus')}</Tag> : expired ? <Tag tone="bad">{t('apiKeys.expired')}</Tag> : null}
                       {k.is_active && role && !role.is_active && <Tag tone="warn">{t('apiKeys.roleInactive')}</Tag>}
                     </div>
+                    {k.description && <p class="text-sm text-fg-muted mt-1 whitespace-pre-wrap break-words">{k.description}</p>}
                     <dl class="mt-1.5 flex flex-wrap gap-x-6 gap-y-1 text-sm">
                       <div class="flex gap-1.5">
                         <dt class="text-fg-faint">{t('apiKeys.role')}</dt>
@@ -332,11 +337,16 @@ export function ApiKeys() {
                       </div>
                     </dl>
                   </div>
-                  {k.is_active && (
-                    <Button size="sm" variant="danger" onClick={() => revoke(k)}>
-                      {t('apiKeys.revokeKey')}
+                  <div class="flex items-center gap-1.5">
+                    <Button size="sm" variant="ghost" icon="pencil" onClick={() => setEditingKey(k)}>
+                      {t('common.edit')}
                     </Button>
-                  )}
+                    {k.is_active && (
+                      <Button size="sm" variant="danger" onClick={() => revoke(k)}>
+                        {t('apiKeys.revokeKey')}
+                      </Button>
+                    )}
+                  </div>
                 </div>
               </div>
             );
@@ -362,6 +372,14 @@ export function ApiKeys() {
           loadKeys();
         }}
       />
+      <EditKeyModal
+        keyRecord={editingKey}
+        onClose={() => setEditingKey(null)}
+        onSaved={() => {
+          setEditingKey(null);
+          loadKeys();
+        }}
+      />
     </div>
   );
 }
@@ -378,6 +396,7 @@ function CreateKeyModal({ open, initialRoleId, roles, services, onClose, onCreat
 }) {
   const { t } = useI18n();
   const [label, setLabel] = useState('');
+  const [description, setDescription] = useState('');
   const [roleId, setRoleId] = useState('');
   const [expiry, setExpiry] = useState('0');
   const [labelError, setLabelError] = useState<string | null>(null);
@@ -389,6 +408,7 @@ function CreateKeyModal({ open, initialRoleId, roles, services, onClose, onCreat
   const roleSel = useId('key-role');
   const expId = useId('key-exp');
   const keyId = useId('key-value');
+  const descriptionId = useId('key-description');
 
   const list = roles || [];
   const selectedRole = list.find((r) => String(r.id) === roleId);
@@ -396,6 +416,7 @@ function CreateKeyModal({ open, initialRoleId, roles, services, onClose, onCreat
   useEffect(() => {
     if (!open) return;
     setLabel('');
+    setDescription('');
     setExpiry('0');
     setLabelError(null);
     setSaveError(null);
@@ -420,7 +441,7 @@ function CreateKeyModal({ open, initialRoleId, roles, services, onClose, onCreat
     setSaving(true);
     setSaveError(null);
     try {
-      const body: { label: string; role_id: number; expires_at?: string } = { label: label.trim(), role_id: Number(roleId) };
+      const body: { label: string; description: string; role_id: number; expires_at?: string } = { label: label.trim(), description: description.trim(), role_id: Number(roleId) };
       const days = Number(expiry);
       if (days > 0) body.expires_at = new Date(Date.now() + days * 86_400_000).toISOString();
       const res = await apiFetch<CreatedKey>('/api/v1/system/api-key', { method: 'POST', body });
@@ -572,7 +593,10 @@ function CreateKeyModal({ open, initialRoleId, roles, services, onClose, onCreat
       >
         {saveError && <Notice tone="bad" title={t('apiKeys.createFailed')}>{saveError}</Notice>}
         <Field label={t('apiKeys.name')} htmlFor={labelId} error={labelError} hint={t('apiKeys.nameHelp')}>
-          <Input id={labelId} value={label} onValue={setLabel} placeholder="billing-service" invalid={!!labelError} autoComplete="off" />
+          <Input id={labelId} value={label} onValue={setLabel} placeholder="billing-service" invalid={!!labelError} autoComplete="off" maxLength={120} />
+        </Field>
+        <Field label={t('apiKeys.descriptionField')} htmlFor={descriptionId} hint={t('apiKeys.descriptionHelp')}>
+          <Textarea id={descriptionId} value={description} onValue={setDescription} placeholder={t('apiKeys.descriptionPlaceholder')} rows={3} maxLength={500} />
         </Field>
         <Field
           label={t('apiKeys.role')}
@@ -597,6 +621,76 @@ function CreateKeyModal({ open, initialRoleId, roles, services, onClose, onCreat
           <Select id={expId} value={expiry} onValue={setExpiry} options={EXPIRY_OPTIONS.map((o) => ({ value: o.value, label: t(`apiKeys.expiry.${o.key}`) }))} />
         </Field>
         <button type="submit" class="hidden" tabIndex={-1} aria-hidden="true" />
+      </form>
+    </Modal>
+  );
+}
+
+function EditKeyModal({ keyRecord, onClose, onSaved }: {
+  keyRecord: ApiKey | null;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const { t } = useI18n();
+  const [label, setLabel] = useState('');
+  const [description, setDescription] = useState('');
+  const [labelError, setLabelError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const labelId = useId('edit-key-label');
+  const descriptionId = useId('edit-key-description');
+
+  useEffect(() => {
+    if (!keyRecord) return;
+    setLabel(keyRecord.label || '');
+    setDescription(keyRecord.description || '');
+    setLabelError(null);
+    setSaveError(null);
+  }, [keyRecord?.id]);
+
+  async function save() {
+    if (!keyRecord) return;
+    if (!label.trim()) {
+      setLabelError(t('apiKeys.nameRequired'));
+      return;
+    }
+    setLabelError(null);
+    setSaving(true);
+    setSaveError(null);
+    try {
+      await apiFetch<ApiKey>(`/api/v1/system/api-key/${keyRecord.id}`, {
+        method: 'PUT',
+        body: { label: label.trim(), description: description.trim() },
+      });
+      toast(t('apiKeys.updated', { name: label.trim() }));
+      onSaved();
+    } catch (err) {
+      setSaveError(errorMessage(err, t('apiKeys.updateFailed')));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Modal
+      open={!!keyRecord}
+      onClose={onClose}
+      title={t('apiKeys.editTitle')}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>{t('common.cancel')}</Button>
+          <Button variant="primary" loading={saving} onClick={save}>{t('common.save')}</Button>
+        </>
+      }
+    >
+      <form class="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); save(); }}>
+        {saveError && <Notice tone="bad" title={t('apiKeys.updateFailed')}>{saveError}</Notice>}
+        <Field label={t('apiKeys.name')} htmlFor={labelId} error={labelError} hint={t('apiKeys.nameHelp')}>
+          <Input id={labelId} value={label} onValue={setLabel} maxLength={120} autoComplete="off" invalid={!!labelError} />
+        </Field>
+        <Field label={t('apiKeys.descriptionField')} htmlFor={descriptionId} hint={t('apiKeys.descriptionHelp')}>
+          <Textarea id={descriptionId} value={description} onValue={setDescription} placeholder={t('apiKeys.descriptionPlaceholder')} rows={3} maxLength={500} />
+        </Field>
       </form>
     </Modal>
   );

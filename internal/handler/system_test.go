@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/faucetdb/faucet/internal/config"
 	"github.com/faucetdb/faucet/internal/model"
@@ -149,10 +150,11 @@ func TestServiceCRUD(t *testing.T) {
 
 	// --- Create ---
 	body := toJSON(t, map[string]interface{}{
-		"name":   "mydb",
-		"label":  "My Database",
-		"driver": "postgres",
-		"dsn":    "postgres://localhost:5432/mydb",
+		"name":        "mydb",
+		"label":       "My Database",
+		"description": "华东区域的业务数据库",
+		"driver":      "postgres",
+		"dsn":         "postgres://localhost:5432/mydb",
 	})
 	rr := env.do(t, "POST", "/api/v1/system/service", body)
 	assertStatus(t, rr, http.StatusCreated)
@@ -167,6 +169,9 @@ func TestServiceCRUD(t *testing.T) {
 	}
 	if created["is_active"] != true {
 		t.Errorf("created is_active = %v, want true", created["is_active"])
+	}
+	if created["description"] != "华东区域的业务数据库" {
+		t.Errorf("created description = %v, want Chinese business description", created["description"])
 	}
 	caseCollision := env.do(t, "POST", "/api/v1/system/service", toJSON(t, map[string]interface{}{
 		"name": "MYDB", "driver": "postgres", "dsn": "postgres://localhost:5432/mydb",
@@ -188,6 +193,9 @@ func TestServiceCRUD(t *testing.T) {
 	if listResp.Resource[0]["name"] != "mydb" {
 		t.Errorf("list[0].name = %v, want mydb", listResp.Resource[0]["name"])
 	}
+	if listResp.Resource[0]["description"] != "华东区域的业务数据库" {
+		t.Errorf("list description = %v, want stored Chinese description", listResp.Resource[0]["description"])
+	}
 
 	// --- Get by name ---
 	rr = env.do(t, "GET", "/api/v1/system/service/mydb", nil)
@@ -198,11 +206,15 @@ func TestServiceCRUD(t *testing.T) {
 	if getResp["name"] != "mydb" {
 		t.Errorf("get name = %v, want mydb", getResp["name"])
 	}
+	if getResp["description"] != "华东区域的业务数据库" {
+		t.Errorf("get description = %v, want stored Chinese description", getResp["description"])
+	}
 
 	// --- Update ---
 	updateBody := toJSON(t, map[string]interface{}{
-		"label":     "Updated DB",
-		"is_active": true,
+		"label":       "Updated DB",
+		"description": "更新后的中文说明",
+		"is_active":   true,
 	})
 	rr = env.do(t, "PUT", "/api/v1/system/service/mydb", updateBody)
 	assertStatus(t, rr, http.StatusOK)
@@ -211,6 +223,20 @@ func TestServiceCRUD(t *testing.T) {
 	decodeJSON(t, rr, &updateResp)
 	if updateResp["label"] != "Updated DB" {
 		t.Errorf("update label = %v, want Updated DB", updateResp["label"])
+	}
+	if updateResp["description"] != "更新后的中文说明" {
+		t.Errorf("update description = %v, want updated Chinese description", updateResp["description"])
+	}
+
+	// An explicitly empty description clears it; an omitted field remains unchanged.
+	rr = env.do(t, "PUT", "/api/v1/system/service/mydb", toJSON(t, map[string]interface{}{"description": ""}))
+	assertStatus(t, rr, http.StatusOK)
+	savedService, err := env.store.GetServiceByName(t.Context(), "mydb")
+	if err != nil {
+		t.Fatalf("GetServiceByName after description clear: %v", err)
+	}
+	if savedService.Description != "" {
+		t.Errorf("service description = %q, want empty after clear", savedService.Description)
 	}
 
 	// --- Delete ---
@@ -712,6 +738,17 @@ func TestUpdateRole_IsActivePointerSemantics(t *testing.T) {
 		t.Fatal("PUT without is_active reactivated the role")
 	}
 
+	// An explicitly empty description clears it without changing active state.
+	rr = env.do(t, "PUT", path, toJSON(t, map[string]interface{}{"description": ""}))
+	assertStatus(t, rr, http.StatusOK)
+	cleared, err := env.store.GetRole(t.Context(), role.ID)
+	if err != nil {
+		t.Fatalf("GetRole after clearing description: %v", err)
+	}
+	if cleared.Description != "" || cleared.IsActive {
+		t.Errorf("clear description changed unexpected role state: %+v", cleared)
+	}
+
 	// PUT with is_active=true reactivates it.
 	rr = env.do(t, "PUT", path, toJSON(t, map[string]interface{}{"is_active": true}))
 	assertStatus(t, rr, http.StatusOK)
@@ -873,22 +910,33 @@ func TestCreateAdmin_NewAdminCanLogin(t *testing.T) {
 func TestAPIKeyCRUD(t *testing.T) {
 	env := newTestEnv(t)
 	role := env.seedRole(t, "apitest")
+	permissions := []model.RoleAccess{{
+		ServiceName: "orders", Component: "_table/invoices", VerbMask: model.VerbGet,
+		RequestorMask: model.RequestorAPI, FilterOp: "AND",
+	}}
+	if err := env.store.SetRoleAccess(t.Context(), role.ID, permissions); err != nil {
+		t.Fatalf("SetRoleAccess: %v", err)
+	}
 
 	// --- Create API key ---
 	createBody := toJSON(t, map[string]interface{}{
-		"label":   "Test Key",
-		"role_id": role.ID,
+		"label":       "Test Key",
+		"description": "财务团队的只读密钥",
+		"role_id":     role.ID,
+		"expires_at":  "2027-01-01T00:00:00Z",
 	})
 	rr := env.do(t, "POST", "/api/v1/system/api-key", createBody)
 	assertStatus(t, rr, http.StatusCreated)
 
 	var keyResp struct {
-		ID        int64  `json:"id"`
-		Key       string `json:"api_key"`
-		KeyPrefix string `json:"key_prefix"`
-		Label     string `json:"label"`
-		RoleID    int64  `json:"role_id"`
-		IsActive  bool   `json:"is_active"`
+		ID          int64      `json:"id"`
+		Key         string     `json:"api_key"`
+		KeyPrefix   string     `json:"key_prefix"`
+		Label       string     `json:"label"`
+		Description string     `json:"description"`
+		RoleID      int64      `json:"role_id"`
+		IsActive    bool       `json:"is_active"`
+		ExpiresAt   *time.Time `json:"expires_at"`
 	}
 	decodeJSON(t, rr, &keyResp)
 
@@ -897,6 +945,9 @@ func TestAPIKeyCRUD(t *testing.T) {
 	}
 	if keyResp.Label != "Test Key" {
 		t.Errorf("label = %q, want %q", keyResp.Label, "Test Key")
+	}
+	if keyResp.Description != "财务团队的只读密钥" {
+		t.Errorf("description = %q, want Chinese business description", keyResp.Description)
 	}
 	if !keyResp.IsActive {
 		t.Error("expected is_active = true")
@@ -923,6 +974,38 @@ func TestAPIKeyCRUD(t *testing.T) {
 	if _, exists := listResp.Resource[0]["api_key"]; exists {
 		t.Error("raw api_key should not appear in list response")
 	}
+	if listResp.Resource[0]["description"] != "财务团队的只读密钥" {
+		t.Errorf("listed description = %v, want Chinese description", listResp.Resource[0]["description"])
+	}
+
+	// Rename and edit the description without rotating or changing authorization.
+	renamed := "财务月报服务"
+	description := "用于华东区域月度报表"
+	updateURL := fmt.Sprintf("/api/v1/system/api-key/%d", keyResp.ID)
+	rr = env.do(t, "PUT", updateURL, toJSON(t, map[string]interface{}{"label": renamed, "description": description}))
+	assertStatus(t, rr, http.StatusOK)
+	var updateResp map[string]interface{}
+	decodeJSON(t, rr, &updateResp)
+	if updateResp["label"] != renamed || updateResp["description"] != description {
+		t.Errorf("updated metadata = (%v, %v)", updateResp["label"], updateResp["description"])
+	}
+	if _, exists := updateResp["api_key"]; exists {
+		t.Error("metadata update must not expose the plaintext API key")
+	}
+	stored, err := env.store.GetAPIKeyByHash(t.Context(), config.HashAPIKey(keyResp.Key))
+	if err != nil {
+		t.Fatalf("GetAPIKeyByHash after metadata edit: %v", err)
+	}
+	if stored.ID != keyResp.ID || stored.KeyPrefix != keyResp.KeyPrefix || stored.RoleID != role.ID || !stored.IsActive || stored.ExpiresAt == nil || keyResp.ExpiresAt == nil || !stored.ExpiresAt.Equal(*keyResp.ExpiresAt) {
+		t.Errorf("rename changed key identity, role, expiry or active status: %+v", stored)
+	}
+	storedRole, err := env.store.GetRole(t.Context(), role.ID)
+	if err != nil {
+		t.Fatalf("GetRole after key metadata edit: %v", err)
+	}
+	if len(storedRole.Access) != 1 || storedRole.Access[0].ServiceName != "orders" || storedRole.Access[0].Component != "_table/invoices" || storedRole.Access[0].VerbMask != model.VerbGet {
+		t.Errorf("API key rename changed role permissions: %+v", storedRole.Access)
+	}
 
 	// --- Revoke ---
 	revokeURL := fmt.Sprintf("/api/v1/system/api-key/%d", keyResp.ID)
@@ -933,6 +1016,16 @@ func TestAPIKeyCRUD(t *testing.T) {
 	decodeJSON(t, rr, &revokeResp)
 	if revokeResp["success"] != true {
 		t.Errorf("revoke success = %v, want true", revokeResp["success"])
+	}
+	// Editing a revoked key's description does not reactivate it.
+	rr = env.do(t, "PUT", updateURL, toJSON(t, map[string]interface{}{"description": "已撤销密钥的说明"}))
+	assertStatus(t, rr, http.StatusOK)
+	stored, err = env.store.GetAPIKeyByHash(t.Context(), config.HashAPIKey(keyResp.Key))
+	if err != nil {
+		t.Fatalf("GetAPIKeyByHash after revoked-key edit: %v", err)
+	}
+	if stored.IsActive || stored.Label != renamed || stored.Description != "已撤销密钥的说明" {
+		t.Errorf("revoked key edit changed status or metadata unexpectedly: %+v", stored)
 	}
 }
 

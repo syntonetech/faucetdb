@@ -6,18 +6,21 @@
 - Applied pool changes to the active `database/sql` pool. Connector replacement is prepared and verified before persistence; in-flight requests finish on a leased old pool before it closes.
 - Added bounded query contexts for MCP tools/resources and REST data/schema/procedure/contract operations. The existing Raw SQL timeout argument remains supported and is clamped to the data-source maximum.
 - Added SQLite migrations for per-data-source connect/query timeouts and a marker that preserves legacy pool-zero behavior until an administrator explicitly edits or resets pool settings.
+- Added administrator editing for API key display names and descriptions. The update path changes only the name/description; key material, ID, role permissions, expiry and active/revoked state remain unchanged.
+- Added editable business descriptions for data sources, roles and API keys, including Chinese text, list display and explicit clearing of an existing description.
+- Added SQLite v8 description columns for services and API keys; existing rows receive empty descriptions.
 
 ## Compatibility and upgrade
 
 - New data sources default to pool 10/2, 300-second maximum lifetime, 60-second idle time, 30-second default query timeout and 120-second maximum query timeout. Configurable connection timeout is shown for SQL Server, PostgreSQL and MySQL; unsupported drivers do not expose a false setting.
 - Existing pool columns are not rewritten. Existing Raw SQL maximum timeout migrates from 300 to 120 seconds; default remains 30 seconds. Review services that rely on long-running statements.
 - No YAML data-source configuration is used by the current runtime flow; no sample YAML change is required. Startup applies additive SQLite migrations automatically.
-- Upgrade can replace `faucet.exe` only if existing launch arguments and data/config paths stay the same. Back up the complete SQLite `Data` directory before startup migration. Rollback to .6.3 requires restoring that pre-upgrade Data backup because .6.3 cannot scan the new `services` columns.
+- Upgrade can replace `faucet.exe` only if existing launch arguments and data/config paths stay the same. Back up the complete SQLite `Data` directory before startup migration. Rollback to .6.3 requires restoring that pre-upgrade Data backup because .6.3 cannot scan the new `services` and `api_keys` columns.
 - No production deployment or live database/permission change is part of this candidate.
 
 ## Validation limits
 
-- Go full tests, race tests and vet; UI build, i18n/unit and Chromium E2E passed. Real SQL Server/PostgreSQL/MySQL/Oracle/Snowflake cancellation behavior, production IIS lifecycle and public network checks remain pending.
+- Go full tests, race tests and vet passed; UI build, i18n/unit and 9 Chromium E2E tests passed. Real SQL Server/PostgreSQL/MySQL/Oracle/Snowflake cancellation behavior, production IIS lifecycle and public network checks remain pending.
 
 
 # v0.1.15-syntone.6.3

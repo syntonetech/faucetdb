@@ -276,9 +276,13 @@ func (h *SystemHandler) CreateService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	svc := request.ServiceConfig
+	var err error
+	if svc.Description, err = normalizeAdminDescription(svc.Description); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	svc.Pool = model.DefaultPoolConfig()
 	svc.Timeouts = model.DefaultTimeoutConfig(svc.Driver)
-	var err error
 	if svc.Pool, err = parsePoolConfig(request.Pool, svc.Pool); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -665,6 +669,12 @@ func (h *SystemHandler) CreateRole(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Role name is required")
 		return
 	}
+	description, err := normalizeAdminDescription(role.Description)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	role.Description = description
 
 	role.IsActive = true
 	if role.Access == nil {
@@ -740,7 +750,7 @@ func (h *SystemHandler) UpdateRole(w http.ResponseWriter, r *http.Request) {
 
 	var updates struct {
 		Name        string             `json:"name"`
-		Description string             `json:"description"`
+		Description *string            `json:"description"`
 		IsActive    *bool              `json:"is_active"`
 		Access      []model.RoleAccess `json:"access"`
 	}
@@ -752,8 +762,13 @@ func (h *SystemHandler) UpdateRole(w http.ResponseWriter, r *http.Request) {
 	if updates.Name != "" {
 		existing.Name = updates.Name
 	}
-	if updates.Description != "" {
-		existing.Description = updates.Description
+	if updates.Description != nil {
+		description, err := normalizeAdminDescription(*updates.Description)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		existing.Description = description
 	}
 	// Only touch is_active when the client sent it. Now that access rules
 	// are enforced, an omitted field must not silently deactivate the role
@@ -926,21 +941,23 @@ func (h *SystemHandler) ListAPIKeys(w http.ResponseWriter, r *http.Request) {
 
 // createAPIKeyRequest is the expected payload for CreateAPIKey.
 type createAPIKeyRequest struct {
-	Label     string     `json:"label"`
-	RoleID    int64      `json:"role_id"`
-	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	Label       string     `json:"label"`
+	Description string     `json:"description"`
+	RoleID      int64      `json:"role_id"`
+	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
 }
 
 // createAPIKeyResponse includes the plaintext key (shown once only).
 type createAPIKeyResponse struct {
-	ID        int64      `json:"id"`
-	Key       string     `json:"api_key"` // Plaintext, shown ONCE.
-	KeyPrefix string     `json:"key_prefix"`
-	Label     string     `json:"label"`
-	RoleID    int64      `json:"role_id"`
-	IsActive  bool       `json:"is_active"`
-	ExpiresAt *time.Time `json:"expires_at,omitempty"`
-	CreatedAt time.Time  `json:"created_at"`
+	ID          int64      `json:"id"`
+	Key         string     `json:"api_key"` // Plaintext, shown ONCE.
+	KeyPrefix   string     `json:"key_prefix"`
+	Label       string     `json:"label"`
+	Description string     `json:"description"`
+	RoleID      int64      `json:"role_id"`
+	IsActive    bool       `json:"is_active"`
+	ExpiresAt   *time.Time `json:"expires_at,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
 }
 
 // CreateAPIKey generates a new API key, hashes it, stores the hash, and
@@ -955,6 +972,11 @@ func (h *SystemHandler) CreateAPIKey(w http.ResponseWriter, r *http.Request) {
 
 	if req.RoleID == 0 {
 		writeError(w, http.StatusBadRequest, "role_id is required")
+		return
+	}
+	description, err := normalizeAdminDescription(req.Description)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -981,12 +1003,13 @@ func (h *SystemHandler) CreateAPIKey(w http.ResponseWriter, r *http.Request) {
 	keyPrefix := plaintext[:15] // "faucet_" + first 8 hex chars
 
 	apiKey := &model.APIKey{
-		KeyHash:   keyHash,
-		KeyPrefix: keyPrefix,
-		Label:     req.Label,
-		RoleID:    req.RoleID,
-		IsActive:  true,
-		ExpiresAt: req.ExpiresAt,
+		KeyHash:     keyHash,
+		KeyPrefix:   keyPrefix,
+		Label:       req.Label,
+		Description: description,
+		RoleID:      req.RoleID,
+		IsActive:    true,
+		ExpiresAt:   req.ExpiresAt,
 	}
 
 	if err := h.store.CreateAPIKey(r.Context(), apiKey); err != nil {
@@ -996,15 +1019,74 @@ func (h *SystemHandler) CreateAPIKey(w http.ResponseWriter, r *http.Request) {
 
 	// Return the plaintext key. This is the ONLY time it will be visible.
 	writeJSON(w, http.StatusCreated, createAPIKeyResponse{
-		ID:        apiKey.ID,
-		Key:       plaintext,
-		KeyPrefix: keyPrefix,
-		Label:     apiKey.Label,
-		RoleID:    apiKey.RoleID,
-		IsActive:  apiKey.IsActive,
-		ExpiresAt: apiKey.ExpiresAt,
-		CreatedAt: apiKey.CreatedAt,
+		ID:          apiKey.ID,
+		Key:         plaintext,
+		KeyPrefix:   keyPrefix,
+		Label:       apiKey.Label,
+		Description: apiKey.Description,
+		RoleID:      apiKey.RoleID,
+		IsActive:    apiKey.IsActive,
+		ExpiresAt:   apiKey.ExpiresAt,
+		CreatedAt:   apiKey.CreatedAt,
 	})
+}
+
+type updateAPIKeyRequest struct {
+	Label       *string `json:"label"`
+	Description *string `json:"description"`
+}
+
+// UpdateAPIKey changes the administrator-facing name and description only.
+// The key material, role, expiry and active state are kept as stored.
+// PUT /api/v1/system/api-key/{keyId}
+func (h *SystemHandler) UpdateAPIKey(w http.ResponseWriter, r *http.Request) {
+	idStr := chi.URLParam(r, "keyId")
+	id, err := strconv.ParseInt(idStr, 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "Invalid key ID: "+idStr)
+		return
+	}
+	var req updateAPIKeyRequest
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "Invalid request body: "+err.Error())
+		return
+	}
+	if req.Label == nil && req.Description == nil {
+		writeError(w, http.StatusBadRequest, "Provide a key name or description")
+		return
+	}
+	key, err := h.store.GetAPIKeyByID(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, config.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "API key not found: "+idStr)
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "Failed to get API key")
+		return
+	}
+	if req.Label != nil {
+		key.Label, err = normalizeAPIKeyLabel(*req.Label)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	if req.Description != nil {
+		key.Description, err = normalizeAdminDescription(*req.Description)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	if err := h.store.UpdateAPIKeyDetails(r.Context(), key); err != nil {
+		if errors.Is(err, config.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "API key not found: "+idStr)
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "Failed to update API key")
+		return
+	}
+	writeJSON(w, http.StatusOK, apiKeyToMap(key))
 }
 
 // RevokeAPIKey deactivates an API key by ID.
@@ -1114,6 +1196,7 @@ func serviceToMap(svc *model.ServiceConfig) map[string]interface{} {
 		"id":                  svc.ID,
 		"name":                svc.Name,
 		"label":               svc.Label,
+		"description":         svc.Description,
 		"driver":              svc.Driver,
 		"schema":              svc.Schema,
 		"read_only":           svc.ReadOnly,
@@ -1168,12 +1251,13 @@ func adminToMap(admin *model.Admin) map[string]interface{} {
 
 func apiKeyToMap(key *model.APIKey) map[string]interface{} {
 	m := map[string]interface{}{
-		"id":         key.ID,
-		"key_prefix": key.KeyPrefix,
-		"label":      key.Label,
-		"role_id":    key.RoleID,
-		"is_active":  key.IsActive,
-		"created_at": key.CreatedAt,
+		"id":          key.ID,
+		"key_prefix":  key.KeyPrefix,
+		"label":       key.Label,
+		"description": key.Description,
+		"role_id":     key.RoleID,
+		"is_active":   key.IsActive,
+		"created_at":  key.CreatedAt,
 	}
 	if key.ExpiresAt != nil {
 		m["expires_at"] = key.ExpiresAt

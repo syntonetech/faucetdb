@@ -85,6 +85,7 @@ type serviceRow struct {
 	ID                    int64     `db:"id"`
 	Name                  string    `db:"name"`
 	Label                 string    `db:"label"`
+	Description           string    `db:"description"`
 	Driver                string    `db:"driver"`
 	DSN                   string    `db:"dsn"`
 	PrivateKeyPath        string    `db:"private_key_path"`
@@ -114,6 +115,7 @@ func serviceRowFromModel(svc *model.ServiceConfig) serviceRow {
 		ID:                    svc.ID,
 		Name:                  svc.Name,
 		Label:                 svc.Label,
+		Description:           svc.Description,
 		Driver:                svc.Driver,
 		DSN:                   svc.DSN,
 		PrivateKeyPath:        svc.PrivateKeyPath,
@@ -140,6 +142,7 @@ func (r serviceRow) toModel() model.ServiceConfig {
 		ID:             r.ID,
 		Name:           r.Name,
 		Label:          r.Label,
+		Description:    r.Description,
 		Driver:         r.Driver,
 		DSN:            r.DSN,
 		PrivateKeyPath: r.PrivateKeyPath,
@@ -176,12 +179,12 @@ func (s *Store) CreateService(ctx context.Context, svc *model.ServiceConfig) err
 	row := serviceRowFromModel(svc)
 
 	const q = `INSERT INTO services
-		(name, label, driver, dsn, private_key_path, schema_name, read_only, raw_sql_allowed, is_active, schema_lock,
+		(name, label, description, driver, dsn, private_key_path, schema_name, read_only, raw_sql_allowed, is_active, schema_lock,
 		 max_open_conns, max_idle_conns, conn_max_lifetime_ms, conn_max_idle_time_ms,
 		connect_timeout_ms, default_query_timeout_ms, max_query_timeout_ms, pool_config_version,
 		 created_at, updated_at)
 		VALUES
-		(:name, :label, :driver, :dsn, :private_key_path, :schema_name, :read_only, :raw_sql_allowed, :is_active, :schema_lock,
+		(:name, :label, :description, :driver, :dsn, :private_key_path, :schema_name, :read_only, :raw_sql_allowed, :is_active, :schema_lock,
 		 :max_open_conns, :max_idle_conns, :conn_max_lifetime_ms, :conn_max_idle_time_ms,
 		:connect_timeout_ms, :default_query_timeout_ms, :max_query_timeout_ms, :pool_config_version,
 		 :created_at, :updated_at)`
@@ -246,7 +249,7 @@ func (s *Store) UpdateService(ctx context.Context, svc *model.ServiceConfig) err
 	row := serviceRowFromModel(svc)
 
 	const q = `UPDATE services SET
-		name = :name, label = :label, driver = :driver, dsn = :dsn, private_key_path = :private_key_path,
+		name = :name, label = :label, description = :description, driver = :driver, dsn = :dsn, private_key_path = :private_key_path,
 		schema_name = :schema_name, read_only = :read_only, raw_sql_allowed = :raw_sql_allowed,
 		is_active = :is_active, schema_lock = :schema_lock, max_open_conns = :max_open_conns,
 		max_idle_conns = :max_idle_conns, conn_max_lifetime_ms = :conn_max_lifetime_ms,
@@ -281,7 +284,7 @@ func (s *Store) UpdateServiceAndRename(ctx context.Context, svc *model.ServiceCo
 	svc.UpdatedAt = time.Now().UTC()
 	row := serviceRowFromModel(svc)
 	const q = `UPDATE services SET
-		name = :name, label = :label, driver = :driver, dsn = :dsn, private_key_path = :private_key_path,
+		name = :name, label = :label, description = :description, driver = :driver, dsn = :dsn, private_key_path = :private_key_path,
 		schema_name = :schema_name, read_only = :read_only, raw_sql_allowed = :raw_sql_allowed,
 		is_active = :is_active, schema_lock = :schema_lock, max_open_conns = :max_open_conns,
 		max_idle_conns = :max_idle_conns, conn_max_lifetime_ms = :conn_max_lifetime_ms,
@@ -661,9 +664,9 @@ func (s *Store) CreateAPIKey(ctx context.Context, key *model.APIKey) error {
 	key.CreatedAt = time.Now().UTC()
 
 	const q = `INSERT INTO api_keys
-		(key_hash, key_prefix, label, role_id, is_active, expires_at, created_at)
+		(key_hash, key_prefix, label, description, role_id, is_active, expires_at, created_at)
 		VALUES
-		(:key_hash, :key_prefix, :label, :role_id, :is_active, :expires_at, :created_at)`
+		(:key_hash, :key_prefix, :label, :description, :role_id, :is_active, :expires_at, :created_at)`
 
 	result, err := s.db.NamedExecContext(ctx, q, key)
 	if err != nil {
@@ -688,6 +691,38 @@ func (s *Store) GetAPIKeyByHash(ctx context.Context, hash string) (*model.APIKey
 		return nil, fmt.Errorf("get api key by hash: %w", err)
 	}
 	return &key, nil
+}
+
+// GetAPIKeyByID returns an API key record for administrator metadata edits.
+// The model never serializes KeyHash, so the hash remains private.
+func (s *Store) GetAPIKeyByID(ctx context.Context, id int64) (*model.APIKey, error) {
+	var key model.APIKey
+	if err := s.db.GetContext(ctx, &key, "SELECT * FROM api_keys WHERE id = ?", id); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("get api key by id: %w", err)
+	}
+	return &key, nil
+}
+
+// UpdateAPIKeyDetails changes only administrator-facing metadata. Secret,
+// role, validity and revocation columns are intentionally untouched.
+func (s *Store) UpdateAPIKeyDetails(ctx context.Context, key *model.APIKey) error {
+	result, err := s.db.ExecContext(ctx,
+		"UPDATE api_keys SET label = ?, description = ? WHERE id = ?",
+		key.Label, key.Description, key.ID)
+	if err != nil {
+		return fmt.Errorf("update api key details: %w", err)
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("update api key details rows affected: %w", err)
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // ListAPIKeys returns all API keys.

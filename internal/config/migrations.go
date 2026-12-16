@@ -107,6 +107,10 @@ func (s *Store) migrate() error {
 		// Existing rows retain the behavior of pre-.6.4 connector setup until an
 		// administrator edits pool settings or restores recommended defaults.
 		`ALTER TABLE services ADD COLUMN pool_config_version INTEGER NOT NULL DEFAULT 0`,
+
+		// v8 adds editable business descriptions to data sources and API keys.
+		`ALTER TABLE services ADD COLUMN description TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE api_keys ADD COLUMN description TEXT NOT NULL DEFAULT ''`,
 	}
 
 	for _, m := range migrations {
