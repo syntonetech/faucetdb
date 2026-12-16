@@ -67,7 +67,8 @@ try {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README-syntone64.md') -Destination (Join-Path $stageDir 'README.md')
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'CHANGELOG.md'),(Join-Path $PSScriptRoot 'NOTICE'),(Join-Path $PSScriptRoot 'faucet.yaml.example') -Destination $stageDir
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'WINDOWS-DEPLOYMENT-syntone64.md') -Destination (Join-Path $stageDir 'WINDOWS-DEPLOYMENT.md')
-        Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE'),(Join-Path $PSScriptRoot 'Start.bat'),(Join-Path $PSScriptRoot 'web.config') -Destination $stageDir
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'KNOWLEDGE-ADMINISTRATION.md'),(Join-Path $repoRoot 'internal\knowledge\Faucet-Business-Knowledge-1.0.0.schema.json'),(Join-Path $repoRoot 'internal\knowledge\Faucet-Business-Knowledge-1.0.0.example.json') -Destination $stageDir
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE'),(Join-Path $PSScriptRoot 'Start.bat'),(Join-Path $PSScriptRoot 'web.config'),(Join-Path $PSScriptRoot 'nginx-faucet.conf') -Destination $stageDir
         [IO.File]::WriteAllText((Join-Path $stageDir 'git-commit.txt'), "$commit`r`n", [Text.UTF8Encoding]::new($false))
 
         $buildDevSbomPath = Join-Path $stageDir $buildDevSbomName

@@ -1,5 +1,12 @@
 # v0.1.15-syntone.6.4
 
+## Third-stage additions
+
+- Added versioned A–E business knowledge management in SQLite v9, including Admin-only maintenance, revision checks, audit history, import preview, exact duplicate candidates, batch review/revocation, object drift handling, and JSON export.
+- Added the bilingual embedded knowledge UI and two read-only MCP tools (`faucet_search_knowledge`, `faucet_get_knowledge`); five catalog tools can opt into authorized knowledge context. MCP response budget remains 1 MiB.
+- Added the 1.0.0 JSON Schema, full A–E example, and external Agent/Admin API handbook to the Windows candidate archive.
+- Updated kin-openapi, MySQL Driver, httprate, JWT/v5, x/term, and the independently protocol-tested MCP-Go protocol library. SQL Server Driver, Snowflake Driver, npm batch updates, and upstream changes remain out of this candidate.
+
 ## Added and improved
 
 - Added per-data-source connection pool and query timeout settings to the admin UI and API, with recommended defaults, validation, partial update semantics and explicit reset.
@@ -20,7 +27,7 @@
 
 ## Validation limits
 
-- Go full tests, race tests and vet passed; UI build, i18n/unit and 9 Chromium E2E tests passed. Real SQL Server/PostgreSQL/MySQL/Oracle/Snowflake cancellation behavior, production IIS lifecycle and public network checks remain pending.
+- Full Go tests, race tests and vet passed; symbol-level vulnerability scan found no reachable Go advisories. UI production build, i18n/unit tests and 10 Chromium E2E tests passed. Isolated PostgreSQL/Nginx query-cancellation and transaction-reuse evidence is in the phase-three validation report. SQL Server and IIS/HttpPlatformHandler have not been validated; the configured 32 MiB knowledge upload limit still requires a full IIS/HPH/Nginx chain test. No production environment was used.
 
 
 # v0.1.15-syntone.6.3
