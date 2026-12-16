@@ -93,11 +93,14 @@ try {
         $runtimeComponentsByRef = @{}
         foreach ($moduleRef in ($goModules | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Sort-Object -Unique)) {
             $separator = $moduleRef.LastIndexOf('@')
-            if ($separator -le 0 -or $separator -ge ($moduleRef.Length - 1)) {
+            if ($separator -le 0) {
                 throw "Unexpected module identity from go list: $moduleRef"
             }
             $modulePath = $moduleRef.Substring(0, $separator)
             if ($modulePath -eq $moduleName) { continue }
+            if ($separator -ge ($moduleRef.Length - 1)) {
+                throw "Unexpected module identity from go list: $moduleRef"
+            }
             $moduleVersion = $moduleRef.Substring($separator + 1)
             if ($moduleVersion.StartsWith('v')) { $moduleVersion = $moduleVersion.Substring(1) }
             $component = $componentByNameVersion["$modulePath|$moduleVersion"]
