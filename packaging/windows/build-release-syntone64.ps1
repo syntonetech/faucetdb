@@ -7,6 +7,8 @@ $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $workspaceRoot = (Resolve-Path (Join-Path $repoRoot '..')).Path
 $releaseVersion = 'v0.1.15-syntone.6.4'
 $releaseName = 'faucet_v0.1.15-syntone.6.4_windows_amd64'
+$runtimeSbomName = 'sbom-runtime.cdx.json'
+$buildDevSbomName = 'sbom-build-dev.cdx.json'
 if ([string]::IsNullOrWhiteSpace($ReleaseRoot)) {
     $releaseRoot = Join-Path $workspaceRoot 'Releases\Faucet-v0.1.15-syntone.6.4'
 } else {
@@ -68,22 +70,112 @@ try {
         Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE'),(Join-Path $PSScriptRoot 'Start.bat'),(Join-Path $PSScriptRoot 'web.config') -Destination $stageDir
         [IO.File]::WriteAllText((Join-Path $stageDir 'git-commit.txt'), "$commit`r`n", [Text.UTF8Encoding]::new($false))
 
-        & $osv scan source -r $repoRoot --format cyclonedx-1-6 --all-packages --output-file (Join-Path $stageDir 'sbom.json') --verbosity error
+        $buildDevSbomPath = Join-Path $stageDir $buildDevSbomName
+        & $osv scan source -r $repoRoot --format cyclonedx-1-6 --all-packages --output-file $buildDevSbomPath --verbosity error
         if ($LASTEXITCODE -notin @(0,1)) { throw "OSV scan failed: $LASTEXITCODE" }
-        $sbomPath = Join-Path $stageDir 'sbom.json'
-        if (-not (Test-Path -LiteralPath $sbomPath)) { throw 'OSV Scanner did not create sbom.json.' }
-        $bom = Get-Content -LiteralPath $sbomPath -Raw | ConvertFrom-Json -AsHashtable
-        if (-not $bom.components.Count) { throw 'Empty SBOM.' }
-        $bom.metadata = @{
+        if (-not (Test-Path -LiteralPath $buildDevSbomPath)) { throw "OSV Scanner did not create $buildDevSbomName." }
+        $buildDevBom = Get-Content -LiteralPath $buildDevSbomPath -Raw | ConvertFrom-Json -AsHashtable
+        if (-not $buildDevBom.components.Count) { throw 'Empty build/dev SBOM.' }
+
+        $componentByNameVersion = @{}
+        foreach ($component in $buildDevBom.components) {
+            $componentByNameVersion["$($component.name)|$($component.version)"] = $component
+        }
+
+        # Runtime Go packages are determined for the actual Windows target from
+        # the packages reachable from the executable entry point. The source
+        # scan above remains the complete build/dev bill, including tests and
+        # development-only npm dependencies.
+        $goModules = @(& (Join-Path $goBin 'go.exe') list -deps -f '{{if .Module}}{{.Module.Path}}@{{.Module.Version}}{{end}}' ./cmd/faucet)
+        if ($LASTEXITCODE -ne 0) { throw "Could not enumerate Go runtime packages: $LASTEXITCODE" }
+        $moduleName = 'github.com/faucetdb/faucet'
+        $runtimeComponentsByRef = @{}
+        foreach ($moduleRef in ($goModules | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Sort-Object -Unique)) {
+            $separator = $moduleRef.LastIndexOf('@')
+            if ($separator -le 0 -or $separator -ge ($moduleRef.Length - 1)) {
+                throw "Unexpected module identity from go list: $moduleRef"
+            }
+            $modulePath = $moduleRef.Substring(0, $separator)
+            if ($modulePath -eq $moduleName) { continue }
+            $moduleVersion = $moduleRef.Substring($separator + 1)
+            if ($moduleVersion.StartsWith('v')) { $moduleVersion = $moduleVersion.Substring(1) }
+            $component = $componentByNameVersion["$modulePath|$moduleVersion"]
+            if ($null -eq $component) {
+                throw "Go runtime module is missing from the full SBOM: $modulePath@$moduleVersion"
+            }
+            $runtimeComponent = ConvertFrom-Json -InputObject ($component | ConvertTo-Json -Depth 100) -AsHashtable
+            $runtimeComponent.scope = 'required'
+            $runtimeComponentsByRef[$runtimeComponent['bom-ref']] = $runtimeComponent
+        }
+
+        # package-lock's dev/devOptional markers exclude toolchain-only npm
+        # packages such as Vite, TypeScript, Playwright, and css-what.
+        $packageLock = Get-Content -LiteralPath (Join-Path $repoRoot 'ui\package-lock.json') -Raw | ConvertFrom-Json -AsHashtable
+        foreach ($package in $packageLock.packages.GetEnumerator()) {
+            $packagePath = [string]$package.Key
+            $entry = $package.Value
+            if ([string]::IsNullOrEmpty($packagePath) -or $entry.dev -eq $true -or $entry.devOptional -eq $true) { continue }
+            if ([string]::IsNullOrWhiteSpace([string]$entry.version)) { continue }
+            $marker = $packagePath.LastIndexOf('node_modules/')
+            if ($marker -lt 0) { continue }
+            $packageName = $packagePath.Substring($marker + 'node_modules/'.Length)
+            $parts = $packageName.Split('/')
+            if ($parts[0].StartsWith('@')) {
+                if ($parts.Length -lt 2) { throw "Invalid scoped npm package path: $packagePath" }
+                $packageName = $parts[0] + '/' + $parts[1]
+            } else {
+                $packageName = $parts[0]
+            }
+            $component = $componentByNameVersion["$packageName|$($entry.version)"]
+            if ($null -eq $component) {
+                throw "Production npm dependency is missing from the full SBOM: $packageName@$($entry.version)"
+            }
+            $runtimeComponent = ConvertFrom-Json -InputObject ($component | ConvertTo-Json -Depth 100) -AsHashtable
+            $runtimeComponent.scope = 'required'
+            $runtimeComponentsByRef[$runtimeComponent['bom-ref']] = $runtimeComponent
+        }
+        if (-not $runtimeComponentsByRef.Count) { throw 'Runtime SBOM dependency selection returned no components.' }
+
+        $runtimeInputPath = Join-Path $stageDir 'sbom-runtime-input.cdx.json'
+        $runtimeAppRef = "pkg:generic/faucet@$releaseVersion"
+        $runtimeInput = @{
+            bomFormat = 'CycloneDX'
+            specVersion = '1.6'
+            serialNumber = "urn:uuid:$([Guid]::NewGuid())"
+            version = 1
+            metadata = @{ component = @{ 'bom-ref' = $runtimeAppRef; type = 'application'; name = 'faucet'; version = $releaseVersion; purl = $runtimeAppRef } }
+            components = @($runtimeComponentsByRef.Values | Sort-Object { $_.name }, { $_.version })
+        }
+        [IO.File]::WriteAllText($runtimeInputPath, ($runtimeInput | ConvertTo-Json -Depth 100), [Text.UTF8Encoding]::new($false))
+
+        $runtimeSbomPath = Join-Path $stageDir $runtimeSbomName
+        & $osv scan source --sbom $runtimeInputPath --format cyclonedx-1-6 --all-packages --output-file $runtimeSbomPath --verbosity error
+        if ($LASTEXITCODE -notin @(0,1)) { throw "OSV runtime SBOM scan failed: $LASTEXITCODE" }
+        if (-not (Test-Path -LiteralPath $runtimeSbomPath)) { throw "OSV Scanner did not create $runtimeSbomName." }
+        $runtimeBom = Get-Content -LiteralPath $runtimeSbomPath -Raw | ConvertFrom-Json -AsHashtable
+        if (-not $runtimeBom.components.Count) { throw 'Empty runtime SBOM.' }
+
+        $sbomProperties = @(
+            @{ name = 'git.commit'; value = $commit },
+            @{ name = 'go.version'; value = 'go1.27.5' },
+            @{ name = 'target'; value = 'windows/amd64' }
+        )
+        $buildDevBom.metadata = @{
             timestamp = $built
-            component = @{ type = 'application'; name = 'faucet'; version = $releaseVersion; purl = "pkg:generic/faucet@$releaseVersion" }
-            properties = @(
-                @{ name = 'git.commit'; value = $commit },
-                @{ name = 'go.version'; value = 'go1.27.5' },
-                @{ name = 'target'; value = 'windows/amd64' }
+            component = @{ 'bom-ref' = "pkg:generic/faucet@$releaseVersion"; type = 'application'; name = 'faucet'; version = $releaseVersion; purl = "pkg:generic/faucet@$releaseVersion" }
+            properties = @($sbomProperties + @{ name = 'sbom.scope'; value = 'build-dev: recursive OSV source scan with all packages' })
+        }
+        $runtimeBom.metadata = @{
+            timestamp = $built
+            component = @{ 'bom-ref' = "pkg:generic/faucet@$releaseVersion"; type = 'application'; name = 'faucet'; version = $releaseVersion; purl = "pkg:generic/faucet@$releaseVersion" }
+            properties = @($sbomProperties +
+                @{ name = 'sbom.scope'; value = 'runtime: Go target package graph plus non-dev ui/package-lock.json dependencies' },
+                @{ name = 'runtime.go.module_count'; value = [string](($runtimeBom.components | Where-Object { $_.purl -like 'pkg:golang/*' }).Count) },
+                @{ name = 'runtime.npm.package_count'; value = [string](($runtimeBom.components | Where-Object { $_.purl -like 'pkg:npm/*' }).Count) }
             )
         }
-        [IO.File]::WriteAllText($sbomPath, ($bom | ConvertTo-Json -Depth 100), [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText($buildDevSbomPath, ($buildDevBom | ConvertTo-Json -Depth 100), [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText($runtimeSbomPath, ($runtimeBom | ConvertTo-Json -Depth 100), [Text.UTF8Encoding]::new($false))
 
         $checksums = foreach ($file in (Get-ChildItem -LiteralPath $stageDir -File | Sort-Object Name)) {
             $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash.ToLowerInvariant()
@@ -97,7 +189,7 @@ try {
         Compress-Archive -Path (Join-Path $stageDir '*') -DestinationPath $zipPath -CompressionLevel Optimal
 
         Copy-Item -LiteralPath $exePath -Destination (Join-Path $releaseRoot $exeName)
-        Copy-Item -LiteralPath $sbomPath,(Join-Path $stageDir 'git-commit.txt'),(Join-Path $stageDir 'CHANGELOG.md'),(Join-Path $stageDir 'checksums.txt') -Destination $releaseRoot
+        Copy-Item -LiteralPath $runtimeSbomPath,$buildDevSbomPath,(Join-Path $stageDir 'git-commit.txt'),(Join-Path $stageDir 'CHANGELOG.md'),(Join-Path $stageDir 'checksums.txt') -Destination $releaseRoot
         $exeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $releaseRoot $exeName)).Hash.ToLowerInvariant()
         $zipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash.ToLowerInvariant()
         "$exeHash  $exeName" | Set-Content -Encoding ascii (Join-Path $releaseRoot ($exeName + '.sha256'))
