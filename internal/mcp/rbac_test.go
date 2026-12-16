@@ -1075,6 +1075,36 @@ func TestKnowledgeToolsRequireKnowledgeAndSchemaObjectGrants(t *testing.T) {
 	if result.IsError || !strings.Contains(resultText(t, result), "Confidential user catalog") {
 		t.Fatalf("fully authorized search did not return record: %s", resultText(t, result))
 	}
+	pathItem := item
+	pathItem.Key = "table.main.users-secret"
+	pathItem.Title = "Path-segment private note"
+	pathItem.Description = "Secret for slash-named object"
+	pathItem.Targets = []knowledge.Target{{SchemaName: "main", ObjectType: "table", ObjectName: "users/secret", Role: "primary"}}
+	pathRecord, err := env.store.CreateKnowledge(ctx, service.ID, pathItem, map[int]string{0: "fingerprint"}, admin.ID, true, "reviewed", "current")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.createRole(t, "knowledge-prefix-only", true, []model.RoleAccess{{ServiceName: rbacTestService, Component: "_knowledge", VerbMask: model.VerbGet}, {ServiceName: rbacTestService, Component: "_knowledge/users", VerbMask: model.VerbGet}, {ServiceName: rbacTestService, Component: "_schema/users", VerbMask: model.VerbGet}})
+	pathSearch, err := env.srv.handleSearchKnowledge(env.ctxFor(t, "knowledge-prefix-only"), callReq(map[string]any{"service": rbacTestService, "query": "Path-segment private note"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pathResponse struct {
+		Total int `json:"total"`
+	}
+	if err := json.Unmarshal([]byte(resultText(t, pathSearch)), &pathResponse); err != nil {
+		t.Fatal(err)
+	}
+	if pathResponse.Total != 0 || strings.Contains(resultText(t, pathSearch), "users/secret") {
+		t.Fatalf("prefix grants leaked slash-named target: %s", resultText(t, pathSearch))
+	}
+	pathGet, err := env.srv.handleGetKnowledge(env.ctxFor(t, "knowledge-prefix-only"), callReq(map[string]any{"service": rbacTestService, "id": pathRecord.ID}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pathGet.IsError || strings.Contains(resultText(t, pathGet), "Secret for slash-named object") {
+		t.Fatalf("prefix grants read slash-named target: %s", resultText(t, pathGet))
+	}
 }
 
 // ---------------------------------------------------------------------------

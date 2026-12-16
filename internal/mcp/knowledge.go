@@ -183,10 +183,19 @@ func (s *MCPServer) knowledgeRecordAllowed(ctx context.Context, service string, 
 		if target.ObjectName == "" {
 			return false
 		}
-		if s.authorize(ctx, service, "_knowledge/"+target.ObjectName, model.VerbGet) != nil {
+		knowledgeComponent := "_knowledge/" + target.ObjectName
+		schemaComponent := "_schema/" + target.ObjectName
+		// RBAC components are slash-delimited and normalize to two segments.
+		// A database object containing a slash would otherwise be checked as
+		// only its prefix (for example, users/secret as users). Fail closed
+		// for MCP exposure when an object cannot be represented unambiguously.
+		if rbac.NormalizeComponent(knowledgeComponent) != knowledgeComponent || rbac.NormalizeComponent(schemaComponent) != schemaComponent {
 			return false
 		}
-		if s.authorize(ctx, service, "_schema/"+target.ObjectName, model.VerbGet) != nil {
+		if s.authorize(ctx, service, knowledgeComponent, model.VerbGet) != nil {
+			return false
+		}
+		if s.authorize(ctx, service, schemaComponent, model.VerbGet) != nil {
 			return false
 		}
 	}

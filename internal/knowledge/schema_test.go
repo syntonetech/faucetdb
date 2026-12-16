@@ -61,6 +61,18 @@ func TestValidateExchangeTrustBoundary(t *testing.T) {
 			t.Fatal("credential-like content was accepted")
 		}
 	})
+	t.Run("ODBC Pwd alias is rejected", func(t *testing.T) {
+		var file map[string]any
+		if err := json.Unmarshal(base, &file); err != nil {
+			t.Fatal(err)
+		}
+		items := file["items"].([]any)
+		items[0].(map[string]any)["description"] = "Server=db;Database=erp;User Id=svc;Pwd=example-only;"
+		data, _ := json.Marshal(file)
+		if _, issues := ValidateExchange(data); len(issues) == 0 {
+			t.Fatal("ODBC Pwd credential alias was accepted")
+		}
+	})
 	t.Run("duplicate object properties are rejected", func(t *testing.T) {
 		data := bytes.Replace(base, []byte(`"format": "faucet.business-knowledge"`), []byte(`"format": "faucet.business-knowledge", "format": "faucet.business-knowledge"`), 1)
 		if _, issues := ValidateExchange(data); len(issues) == 0 {

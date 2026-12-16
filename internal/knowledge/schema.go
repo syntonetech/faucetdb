@@ -24,10 +24,10 @@ var (
 )
 
 var (
-	sensitiveFieldPattern = regexp.MustCompile(`(?i)(^|[_-])(password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|credential|dsn|connection[_-]?string)([_-]|$)`)
-	credentialAssignmentPattern = regexp.MustCompile(`(?i)\b(password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|credential|dsn|connection[_-]?string)\s*=\s*[^\s,;]+`)
-	credentialURIpattern = regexp.MustCompile(`(?i)\b(?:postgres(?:ql)?|mysql|mssql|sqlserver|oracle|snowflake)://[^\s/:@]+:[^\s@]+@`)
-	faucetKeyPattern = regexp.MustCompile(`(?i)\bfaucet_[a-z0-9_-]{24,}\b`)
+	sensitiveFieldPattern       = regexp.MustCompile(`(?i)(^|[_-])(password|passwd|pwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|credential|dsn|connection[_-]?string)([_-]|$)`)
+	credentialAssignmentPattern = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|credential|dsn|connection[_-]?string)\s*=\s*[^\s,;]+`)
+	credentialURIpattern        = regexp.MustCompile(`(?i)\b(?:postgres(?:ql)?|mysql|mssql|sqlserver|oracle|snowflake)://[^\s/:@]+:[^\s@]+@`)
+	faucetKeyPattern            = regexp.MustCompile(`(?i)\bfaucet_[a-z0-9_-]{24,}\b`)
 )
 
 func getSchema() (*jsonschema.Schema, error) {

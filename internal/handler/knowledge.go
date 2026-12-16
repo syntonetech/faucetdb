@@ -857,6 +857,8 @@ func validateTargetsAgainstSchema(item knowledge.ExchangeItem, schema *model.Sch
 		if len(keys) == 0 {
 			return nil, "", errors.New("relationship knowledge requires join keys")
 		}
+		type joinPair struct{ source, target string }
+		declaredPairs := make(map[joinPair]struct{}, len(keys))
 		sourceIdx, targetIdx := 0, 1
 		for i, t := range item.Targets {
 			if t.Role == "source" {
@@ -876,18 +878,31 @@ func validateTargetsAgainstSchema(item knowledge.ExchangeItem, schema *model.Sch
 			if !hasColumn(resolved[sourceIdx], source) || !hasColumn(resolved[targetIdx], target) {
 				return nil, "", errors.New("relationship join key does not exist on its declared endpoint")
 			}
+			pair := joinPair{source: source, target: target}
+			if _, exists := declaredPairs[pair]; exists {
+				return nil, "", errors.New("relationship contains a duplicate join key")
+			}
+			declaredPairs[pair] = struct{}{}
 		}
 		origin, _ := payload["origin"].(string)
 		if origin == "physical" {
 			fkName, _ := payload["physical_fk_name"].(string)
-			found := false
+			physicalPairs := make(map[joinPair]struct{})
 			for _, fk := range resolved[sourceIdx].ForeignKeys {
 				if fk.Name == fkName && strings.EqualFold(fk.ReferencedTable, resolved[targetIdx].Name) {
-					found = true
-					break
+					physicalPairs[joinPair{source: fk.ColumnName, target: fk.ReferencedColumn}] = struct{}{}
 				}
 			}
-			if !found {
+			matches := len(physicalPairs) > 0 && len(physicalPairs) == len(declaredPairs)
+			if matches {
+				for pair := range physicalPairs {
+					if _, exists := declaredPairs[pair]; !exists {
+						matches = false
+						break
+					}
+				}
+			}
+			if !matches {
 				return nil, "", errors.New("physical relationship does not match an introspected foreign key")
 			}
 		}
