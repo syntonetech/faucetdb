@@ -480,6 +480,26 @@ func TestLegacyStreamThroughRouter(t *testing.T) {
 	}))
 	defer srv.Close()
 	client := &http.Client{Timeout: 2 * time.Second}
+	initReq, err := http.NewRequest(http.MethodPost, srv.URL+"/mcp", bytes.NewReader(mcpInitializeBody()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	initReq.Header.Set("X-API-Key", key)
+	initReq.Header.Set("Content-Type", "application/json")
+	initReq.Header.Set("Accept", "application/json, text/event-stream")
+	initResp, err := client.Do(initReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if initResp.StatusCode != http.StatusOK {
+		initResp.Body.Close()
+		t.Fatalf("initialize status = %d", initResp.StatusCode)
+	}
+	sessionID := initResp.Header.Get("Mcp-Session-Id")
+	initResp.Body.Close()
+	if sessionID == "" {
+		t.Fatal("initialize response did not provide an MCP session ID")
+	}
 	call := func(method string) *http.Response {
 		req, err := http.NewRequest(method, srv.URL+"/mcp", nil)
 		if err != nil {
@@ -487,8 +507,8 @@ func TestLegacyStreamThroughRouter(t *testing.T) {
 		}
 		req.Header.Set("X-API-Key", key)
 		req.Header.Set("Accept", "text/event-stream")
-		req.Header.Set("Mcp-Session-Id", "test-session")
-		req.Header.Set("Mcp-Protocol-Version", "2025-11-25")
+		req.Header.Set("Mcp-Session-Id", sessionID)
+		req.Header.Set("Mcp-Protocol-Version", "2025-03-26")
 		res, err := client.Do(req)
 		if err != nil {
 			t.Fatal(err)
