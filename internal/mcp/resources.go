@@ -173,7 +173,7 @@ func (s *MCPServer) handleSchemaResource(
 
 	// A schema page reads metadata only. Pagination never grants row access
 	// or changes the historical service and object schema checks.
-	conn, err := s.registry.Get(serviceName)
+	conn, err := s.registry.GetContext(ctx, serviceName)
 	if err != nil {
 		return nil, errors.New(s.serviceUnavailable(ctx, serviceName))
 	}

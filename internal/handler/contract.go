@@ -36,7 +36,7 @@ func (h *ContractHandler) LockTable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	conn, err := h.registry.Get(serviceName)
+	conn, err := h.registry.GetContext(r.Context(), serviceName)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "Service not found: "+serviceName)
 		return
@@ -62,7 +62,7 @@ func (h *ContractHandler) LockTable(w http.ResponseWriter, r *http.Request) {
 func (h *ContractHandler) LockService(w http.ResponseWriter, r *http.Request) {
 	serviceName := chi.URLParam(r, "serviceName")
 
-	conn, err := h.registry.Get(serviceName)
+	conn, err := h.registry.GetContext(r.Context(), serviceName)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "Service not found: "+serviceName)
 		return
@@ -172,7 +172,7 @@ func (h *ContractHandler) GetContract(w http.ResponseWriter, r *http.Request) {
 
 	// If ?check=true, also compare against live schema.
 	if queryBool(r, "check") {
-		conn, err := h.registry.Get(serviceName)
+		conn, err := h.registry.GetContext(r.Context(), serviceName)
 		if err != nil {
 			writeError(w, http.StatusNotFound, "Service not found: "+serviceName)
 			return
@@ -211,7 +211,7 @@ func (h *ContractHandler) DiffService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	conn, err := h.registry.Get(serviceName)
+	conn, err := h.registry.GetContext(r.Context(), serviceName)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "Service not found: "+serviceName)
 		return
@@ -243,7 +243,7 @@ func (h *ContractHandler) PromoteTable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	conn, err := h.registry.Get(serviceName)
+	conn, err := h.registry.GetContext(r.Context(), serviceName)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "Service not found: "+serviceName)
 		return
@@ -313,7 +313,7 @@ func (h *ContractHandler) SetLockMode(w http.ResponseWriter, r *http.Request) {
 	if body.Mode != "none" {
 		contracts, _ := h.store.ListContracts(r.Context(), serviceName)
 		if len(contracts) == 0 {
-			conn, err := h.registry.Get(serviceName)
+			conn, err := h.registry.GetContext(r.Context(), serviceName)
 			if err == nil {
 				schema, err := conn.IntrospectSchema(r.Context())
 				if err == nil {

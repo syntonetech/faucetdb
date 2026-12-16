@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -47,12 +48,15 @@ func (h *OpenAPIHandler) ServeCombinedSpec(w http.ResponseWriter, r *http.Reques
 			continue
 		}
 
-		conn, err := h.registry.Get(svc.Name)
+		conn, cfg, release, err := h.registry.Acquire(svc.Name)
 		if err != nil {
 			continue // skip services that aren't connected
 		}
-
-		schema, err := conn.IntrospectSchema(r.Context())
+		timeout := model.EffectiveQueryTimeout(cfg.Timeouts, 0)
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
+		schema, err := conn.IntrospectSchema(ctx)
+		cancel()
+		release()
 		if err != nil {
 			continue // skip services that fail introspection
 		}
@@ -115,7 +119,7 @@ func (h *OpenAPIHandler) ServeCombinedSpec(w http.ResponseWriter, r *http.Reques
 func (h *OpenAPIHandler) ServeServiceSpec(w http.ResponseWriter, r *http.Request) {
 	serviceName := chi.URLParam(r, "serviceName")
 
-	conn, err := h.registry.Get(serviceName)
+	conn, err := h.registry.GetContext(r.Context(), serviceName)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "Service not found: "+serviceName)
 		return

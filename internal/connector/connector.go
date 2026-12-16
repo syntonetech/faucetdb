@@ -69,14 +69,42 @@ type CountRequest struct {
 
 // ConnectionConfig holds database connection parameters.
 type ConnectionConfig struct {
-	Driver          string
-	DSN             string
-	SchemaName      string
-	MaxOpenConns    int
-	MaxIdleConns    int
-	ConnMaxLifetime time.Duration
-	ConnMaxIdleTime time.Duration
-	PrivateKeyPath  string // Path to PEM-encoded private key file (Snowflake JWT auth)
+	Driver            string
+	DSN               string
+	SchemaName        string
+	MaxOpenConns      int
+	MaxIdleConns      int
+	ConnMaxLifetime   time.Duration
+	ConnMaxIdleTime   time.Duration
+	ConnectTimeout    time.Duration
+	Timeouts          model.TimeoutConfig
+	PoolConfigVersion int
+	PrivateKeyPath    string // Path to PEM-encoded private key file (Snowflake JWT auth)
+}
+
+// ConfigFromService builds the runtime connector settings persisted for a
+// service. Keep this conversion in one place so CLI startup and admin updates
+// apply identical pool and timeout values.
+func ConfigFromService(svc *model.ServiceConfig) ConnectionConfig {
+	return ConnectionConfig{
+		Driver:            svc.Driver,
+		DSN:               SanitizeDSN(svc.Driver, svc.DSN),
+		SchemaName:        svc.Schema,
+		MaxOpenConns:      svc.Pool.MaxOpenConns,
+		MaxIdleConns:      svc.Pool.MaxIdleConns,
+		ConnMaxLifetime:   svc.Pool.ConnMaxLifetime,
+		ConnMaxIdleTime:   svc.Pool.ConnMaxIdleTime,
+		ConnectTimeout:    svc.Timeouts.ConnectTimeout,
+		Timeouts:          svc.Timeouts,
+		PoolConfigVersion: svc.PoolConfigVersion,
+		PrivateKeyPath:    svc.PrivateKeyPath,
+	}
+}
+
+// PoolConfigurer is implemented by connectors whose underlying database/sql
+// pool can be adjusted without replacing the connector or interrupting queries.
+type PoolConfigurer interface {
+	ConfigurePool(model.PoolConfig)
 }
 
 // DatabaseInfo is a database visible to the current login during discovery.
@@ -169,6 +197,47 @@ func SanitizeDSN(driver, dsn string) string {
 	default:
 		return dsn
 	}
+}
+
+// PoolFromConnectionConfig converts the connector's legacy flat fields into
+// the persisted per-service pool model.
+func PoolFromConnectionConfig(cfg ConnectionConfig) model.PoolConfig {
+	pool := model.PoolConfig{
+		MaxOpenConns:    cfg.MaxOpenConns,
+		MaxIdleConns:    cfg.MaxIdleConns,
+		ConnMaxLifetime: cfg.ConnMaxLifetime,
+		ConnMaxIdleTime: cfg.ConnMaxIdleTime,
+	}
+	if cfg.PoolConfigVersion == 0 && pool.MaxIdleConns == 0 {
+		// Before explicit .6.4 semantics, zero meant "leave database/sql's
+		// default idle pool unchanged" because connectors only applied values
+		// greater than zero. A negative sentinel skips that setter.
+		pool.MaxIdleConns = -1
+	}
+	return pool
+}
+
+// ApplyPoolConfig applies explicit values, including MaxIdleConns=0 (which
+// means retain no idle connections). Callers validate the values first.
+func ApplyPoolConfig(db *sqlx.DB, pool model.PoolConfig) {
+	db.SetMaxOpenConns(pool.MaxOpenConns)
+	if pool.MaxIdleConns >= 0 {
+		db.SetMaxIdleConns(pool.MaxIdleConns)
+	}
+	db.SetConnMaxLifetime(pool.ConnMaxLifetime)
+	db.SetConnMaxIdleTime(pool.ConnMaxIdleTime)
+}
+
+// PingWithConnectTimeout bounds the initial connection establishment for
+// connectors which do not expose a driver-native timeout setting. Drivers
+// with native connect timeouts also receive this bound as a final guard.
+func PingWithConnectTimeout(db *sqlx.DB, timeout time.Duration) error {
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return db.PingContext(ctx)
 }
 
 // mysqlBareHostPort matches "user:pass@host:port/db" (no tcp() wrapper, no ()

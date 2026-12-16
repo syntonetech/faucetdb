@@ -194,6 +194,7 @@ func (s *Server) setupRouter() {
 				// Schema contract locking
 				contractHandler := handler.NewContractHandler(s.registry, s.store)
 				r.Route("/contract", func(r chi.Router) {
+					r.Use(databaseOperationTimeout(s.registry, s.logger))
 					r.Post("/{serviceName}", contractHandler.LockService)
 					r.Get("/{serviceName}", contractHandler.ListContracts)
 					r.Delete("/{serviceName}", contractHandler.UnlockService)
@@ -216,6 +217,7 @@ func (s *Server) setupRouter() {
 			r.Use(middleware.Authenticate(s.authSvc))
 			r.Use(middleware.RequireAccess(enforcer, s.store))
 			r.Use(middleware.ReadOnlyGuard(s.store))
+			r.Use(databaseOperationTimeout(s.registry, s.logger))
 
 			tableHandler := handler.NewTableHandler(s.registry, s.store)
 			schemaHandler := handler.NewSchemaHandler(s.registry, s.store)
@@ -312,14 +314,22 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 
 	// Check all active connectors
 	for _, name := range s.registry.ListServices() {
-		conn, err := s.registry.Get(name)
+		conn, cfg, release, err := s.registry.Acquire(name)
 		if err != nil {
-			checks[name] = "error: " + err.Error()
+			checks[name] = "error"
 			status = "degraded"
 			continue
 		}
-		if err := conn.Ping(r.Context()); err != nil {
-			checks[name] = "error: " + err.Error()
+		timeout := cfg.ConnectTimeout
+		if timeout <= 0 || timeout > 15*time.Second {
+			timeout = 15 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
+		pingErr := conn.Ping(ctx)
+		cancel()
+		release()
+		if pingErr != nil {
+			checks[name] = "error"
 			status = "degraded"
 		} else {
 			checks[name] = "ok"

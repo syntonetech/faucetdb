@@ -35,7 +35,7 @@ func NewSchemaHandler(registry *connector.Registry, store *config.Store) *Schema
 // GET /api/v1/{serviceName}/_schema
 func (h *SchemaHandler) ListTables(w http.ResponseWriter, r *http.Request) {
 	serviceName := chi.URLParam(r, "serviceName")
-	conn, err := h.registry.Get(serviceName)
+	conn, err := h.registry.GetContext(r.Context(), serviceName)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "Service not found: "+serviceName)
 		return
@@ -80,7 +80,7 @@ func (h *SchemaHandler) GetTableSchema(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	conn, err := h.registry.Get(serviceName)
+	conn, err := h.registry.GetContext(r.Context(), serviceName)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "Service not found: "+serviceName)
 		return
@@ -114,7 +114,7 @@ func (h *SchemaHandler) GetTableSchema(w http.ResponseWriter, r *http.Request) {
 func (h *SchemaHandler) CreateTable(w http.ResponseWriter, r *http.Request) {
 	serviceName := chi.URLParam(r, "serviceName")
 
-	conn, err := h.registry.Get(serviceName)
+	conn, err := h.registry.GetContext(r.Context(), serviceName)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "Service not found: "+serviceName)
 		return
@@ -184,7 +184,7 @@ func (h *SchemaHandler) AlterTable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	conn, err := h.registry.Get(serviceName)
+	conn, err := h.registry.GetContext(r.Context(), serviceName)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "Service not found: "+serviceName)
 		return
@@ -289,7 +289,7 @@ func (h *SchemaHandler) DropTable(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	conn, err := h.registry.Get(serviceName)
+	conn, err := h.registry.GetContext(r.Context(), serviceName)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "Service not found: "+serviceName)
 		return

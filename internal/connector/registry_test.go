@@ -17,6 +17,7 @@ type mockConnector struct {
 	connected    bool
 	disconnected bool
 	cfg          ConnectionConfig
+	pool         model.PoolConfig
 }
 
 type mockDatabaseDiscoverer struct {
@@ -50,8 +51,9 @@ func (m *mockConnector) Disconnect() error {
 	m.connected = false
 	return nil
 }
-func (m *mockConnector) Ping(_ context.Context) error { return nil }
-func (m *mockConnector) DB() *sqlx.DB                 { return nil }
+func (m *mockConnector) ConfigurePool(pool model.PoolConfig) { m.pool = pool }
+func (m *mockConnector) Ping(_ context.Context) error        { return nil }
+func (m *mockConnector) DB() *sqlx.DB                        { return nil }
 func (m *mockConnector) BeginTx(_ context.Context, _ *sql.TxOptions) (*sqlx.Tx, error) {
 	return nil, fmt.Errorf("mock: transactions not supported")
 }
@@ -203,6 +205,111 @@ func TestConnectReplacesExisting(t *testing.T) {
 	mc := conn.(*mockConnector)
 	if mc.cfg.DSN != "dsn2" {
 		t.Errorf("expected DSN dsn2 after replacement, got %s", mc.cfg.DSN)
+	}
+}
+
+func TestRegistryReplacementDefersOldConnectorCloseUntilLeaseRelease(t *testing.T) {
+	r := NewRegistry()
+	var created []*mockConnector
+	r.RegisterDriver("mock", func() Connector { c := &mockConnector{}; created = append(created, c); return c })
+	if err := r.Connect("svc", ConnectionConfig{Driver: "mock", DSN: "old"}); err != nil {
+		t.Fatal(err)
+	}
+	old := created[0]
+	ctx, cfg, release, err := r.AcquireContext(context.Background(), "svc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := r.GetContext(ctx, "svc"); err != nil || got != old {
+		t.Fatalf("lease lookup got %v, %v", got, err)
+	}
+
+	nextCfg := ConnectionConfig{Driver: "mock", DSN: "new"}
+	candidate, err := r.Prepare(nextCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.CommitServiceConfig("svc", "svc", nextCfg, candidate, true, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if old.disconnected {
+		t.Fatal("replacement closed connector with an active query lease")
+	}
+	if got, err := r.Get("svc"); err != nil || got == old {
+		t.Fatalf("new connector not active: %v, %v", got, err)
+	}
+	if cfg.DSN != "old" {
+		t.Fatalf("leased config changed: %+v", cfg)
+	}
+	release()
+	if !old.disconnected {
+		t.Fatal("retired connector not closed after the last lease")
+	}
+}
+
+func TestRegistryPoolUpdateAppliesWithoutReplacingConnector(t *testing.T) {
+	r := NewRegistry()
+	var current *mockConnector
+	r.RegisterDriver("mock", func() Connector { current = &mockConnector{}; return current })
+	initial := ConnectionConfig{Driver: "mock", DSN: "same", MaxOpenConns: 10, MaxIdleConns: 2}
+	if err := r.Connect("svc", initial); err != nil {
+		t.Fatal(err)
+	}
+	updated := initial
+	updated.MaxOpenConns, updated.MaxIdleConns = 7, 0
+	called := false
+	if err := r.CommitServiceConfig("svc", "svc", updated, nil, true, func() error { called = true; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	got, cfg, release, err := r.Acquire("svc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	if got != current || current.disconnected {
+		t.Fatal("pool-only update replaced or disconnected the active connector")
+	}
+	if !called || cfg.MaxOpenConns != 7 || cfg.MaxIdleConns != 0 || current.pool.MaxOpenConns != 7 || current.pool.MaxIdleConns != 0 {
+		t.Fatalf("runtime pool update mismatch: save=%v config=%+v pool=%+v", called, cfg, current.pool)
+	}
+}
+
+func TestRegistrySaveFailurePreservesActiveConnector(t *testing.T) {
+	r := NewRegistry()
+	var created []*mockConnector
+	r.RegisterDriver("mock", func() Connector { c := &mockConnector{}; created = append(created, c); return c })
+	if err := r.Connect("svc", ConnectionConfig{Driver: "mock", DSN: "old"}); err != nil {
+		t.Fatal(err)
+	}
+	old := created[0]
+	candidate, err := r.Prepare(ConnectionConfig{Driver: "mock", DSN: "new"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	saveErr := fmt.Errorf("save failed")
+	if err := r.CommitServiceConfig("svc", "svc", ConnectionConfig{Driver: "mock", DSN: "new"}, candidate, true, func() error { return saveErr }); err != saveErr {
+		t.Fatalf("CommitServiceConfig error=%v, want %v", err, saveErr)
+	}
+	got, err := r.Get("svc")
+	if err != nil || got != old || old.disconnected {
+		t.Fatalf("old connector was not preserved after save failure: %v %v", got, err)
+	}
+	if !created[1].disconnected {
+		t.Fatal("unused candidate connector was not closed")
+	}
+}
+
+func TestPoolConfigFromServiceDistinguishesLegacyAndExplicitZero(t *testing.T) {
+	legacy := &model.ServiceConfig{Pool: model.PoolConfig{MaxOpenConns: 0, MaxIdleConns: 0}, PoolConfigVersion: 0}
+	legacyCfg := ConfigFromService(legacy)
+	legacyPool := PoolFromConnectionConfig(legacyCfg)
+	if legacyPool.MaxOpenConns != 0 || legacyPool.MaxIdleConns != -1 {
+		t.Fatalf("legacy zeros should retain old database/sql defaults: %+v", legacyPool)
+	}
+	explicit := &model.ServiceConfig{Pool: model.PoolConfig{MaxOpenConns: 10, MaxIdleConns: 0}, PoolConfigVersion: 1}
+	explicitPool := PoolFromConnectionConfig(ConfigFromService(explicit))
+	if explicitPool.MaxOpenConns != 10 || explicitPool.MaxIdleConns != 0 {
+		t.Fatalf("explicit .6.4 zero must disable idle retention: %+v", explicitPool)
 	}
 }
 

@@ -14,6 +14,7 @@ import (
 	gosnowflake "github.com/snowflakedb/gosnowflake/v2"
 
 	"github.com/faucetdb/faucet/internal/connector"
+	"github.com/faucetdb/faucet/internal/model"
 )
 
 // SnowflakeConnector implements connector.Connector for Snowflake databases.
@@ -45,22 +46,14 @@ func (c *SnowflakeConnector) Connect(cfg connector.ConnectionConfig) error {
 		}
 	}
 
-	db, err := sqlx.Connect("snowflake", dsn)
+	db, err := sqlx.Open("snowflake", dsn)
 	if err != nil {
 		return fmt.Errorf("snowflake connect: %w", err)
 	}
-
-	if cfg.MaxOpenConns > 0 {
-		db.SetMaxOpenConns(cfg.MaxOpenConns)
-	}
-	if cfg.MaxIdleConns > 0 {
-		db.SetMaxIdleConns(cfg.MaxIdleConns)
-	}
-	if cfg.ConnMaxLifetime > 0 {
-		db.SetConnMaxLifetime(cfg.ConnMaxLifetime)
-	}
-	if cfg.ConnMaxIdleTime > 0 {
-		db.SetConnMaxIdleTime(cfg.ConnMaxIdleTime)
+	connector.ApplyPoolConfig(db, connector.PoolFromConnectionConfig(cfg))
+	if err := connector.PingWithConnectTimeout(db, cfg.ConnectTimeout); err != nil {
+		_ = db.Close()
+		return fmt.Errorf("snowflake connect: %w", err)
 	}
 
 	if cfg.SchemaName != "" {
@@ -69,6 +62,13 @@ func (c *SnowflakeConnector) Connect(cfg connector.ConnectionConfig) error {
 
 	c.db = db
 	return nil
+}
+
+// ConfigurePool updates the existing Snowflake pool without replacing it.
+func (c *SnowflakeConnector) ConfigurePool(pool model.PoolConfig) {
+	if c.db != nil {
+		connector.ApplyPoolConfig(c.db, pool)
+	}
 }
 
 // BeginTx starts a new database transaction with the given options.

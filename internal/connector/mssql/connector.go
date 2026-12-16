@@ -7,9 +7,11 @@ import (
 	"strings"
 
 	"github.com/jmoiron/sqlx"
-	_ "github.com/microsoft/go-mssqldb"
+	mssqlDriver "github.com/microsoft/go-mssqldb"
+	"github.com/microsoft/go-mssqldb/msdsn"
 
 	"github.com/faucetdb/faucet/internal/connector"
+	"github.com/faucetdb/faucet/internal/model"
 )
 
 // MSSQLConnector implements connector.Connector for SQL Server databases.
@@ -27,22 +29,22 @@ func New() connector.Connector {
 // provided configuration. It configures connection pool settings and stores
 // the schema name for introspection queries.
 func (c *MSSQLConnector) Connect(cfg connector.ConnectionConfig) error {
-	db, err := sqlx.Connect("sqlserver", cfg.DSN)
+	dsnConfig, err := msdsn.Parse(cfg.DSN)
 	if err != nil {
 		return fmt.Errorf("mssql connect: %w", err)
 	}
-
-	if cfg.MaxOpenConns > 0 {
-		db.SetMaxOpenConns(cfg.MaxOpenConns)
+	if cfg.ConnectTimeout > 0 {
+		// The Faucet setting is authoritative for both TCP dialing and the SQL
+		// Server login exchange. Parsing and rebuilding through msdsn preserves
+		// URL, ADO, ODBC, TLS and other existing options without duplicate keys.
+		dsnConfig.ConnTimeout = cfg.ConnectTimeout
+		dsnConfig.DialTimeout = cfg.ConnectTimeout
 	}
-	if cfg.MaxIdleConns > 0 {
-		db.SetMaxIdleConns(cfg.MaxIdleConns)
-	}
-	if cfg.ConnMaxLifetime > 0 {
-		db.SetConnMaxLifetime(cfg.ConnMaxLifetime)
-	}
-	if cfg.ConnMaxIdleTime > 0 {
-		db.SetConnMaxIdleTime(cfg.ConnMaxIdleTime)
+	db := sqlx.NewDb(sql.OpenDB(mssqlDriver.NewConnectorConfig(dsnConfig)), "sqlserver")
+	connector.ApplyPoolConfig(db, connector.PoolFromConnectionConfig(cfg))
+	if err := connector.PingWithConnectTimeout(db, cfg.ConnectTimeout); err != nil {
+		_ = db.Close()
+		return fmt.Errorf("mssql connect: %w", err)
 	}
 
 	if cfg.SchemaName != "" {
@@ -51,6 +53,13 @@ func (c *MSSQLConnector) Connect(cfg connector.ConnectionConfig) error {
 
 	c.db = db
 	return nil
+}
+
+// ConfigurePool updates the existing SQL Server pool without replacing it.
+func (c *MSSQLConnector) ConfigurePool(pool model.PoolConfig) {
+	if c.db != nil {
+		connector.ApplyPoolConfig(c.db, pool)
+	}
 }
 
 // BeginTx starts a new database transaction with the given options.

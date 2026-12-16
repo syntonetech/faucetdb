@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -330,7 +329,7 @@ func (s *MCPServer) handleListTables(
 		return denied, nil
 	}
 
-	conn, err := s.registry.Get(serviceName)
+	conn, err := s.registry.GetContext(ctx, serviceName)
 	if err != nil {
 		return toolError("%s", s.serviceUnavailable(ctx, serviceName))
 	}
@@ -443,7 +442,7 @@ func (s *MCPServer) handleSearchSchema(ctx context.Context, request mcp.CallTool
 	if denied := s.authorize(ctx, service, "_schema", model.VerbGet); denied != nil {
 		return denied, nil
 	}
-	conn, err := s.registry.Get(service)
+	conn, err := s.registry.GetContext(ctx, service)
 	if err != nil {
 		return toolError("%s", s.serviceUnavailable(ctx, service))
 	}
@@ -540,7 +539,7 @@ func (s *MCPServer) handleDescribeTables(ctx context.Context, request mcp.CallTo
 	if !hasPermitted {
 		return boundedJSON(map[string]interface{}{"tables": items, "returned": len(items)})
 	}
-	conn, err := s.registry.Get(service)
+	conn, err := s.registry.GetContext(ctx, service)
 	if err != nil {
 		return toolError("%s", s.serviceUnavailable(ctx, service))
 	}
@@ -579,7 +578,7 @@ func (s *MCPServer) handleDescribeTable(
 		return denied, nil
 	}
 
-	conn, err := s.registry.Get(serviceName)
+	conn, err := s.registry.GetContext(ctx, serviceName)
 	if err != nil {
 		return toolError("%s", s.serviceUnavailable(ctx, serviceName))
 	}
@@ -664,7 +663,7 @@ func (s *MCPServer) handleQuery(
 		offset = 0
 	}
 
-	conn, err := s.registry.Get(serviceName)
+	conn, err := s.registry.GetContext(ctx, serviceName)
 	if err != nil {
 		return toolError("%s", s.serviceUnavailable(ctx, serviceName))
 	}
@@ -851,7 +850,7 @@ func (s *MCPServer) handleInsert(
 			"of objects, e.g. [{\"name\": \"Alice\", \"age\": 30}]")
 	}
 
-	conn, err := s.registry.Get(serviceName)
+	conn, err := s.registry.GetContext(ctx, serviceName)
 	if err != nil {
 		return toolError("%s", s.serviceUnavailable(ctx, serviceName))
 	}
@@ -948,7 +947,7 @@ func (s *MCPServer) handleUpdate(
 			"with column names and values, e.g. {\"status\": \"archived\"}")
 	}
 
-	conn, err := s.registry.Get(serviceName)
+	conn, err := s.registry.GetContext(ctx, serviceName)
 	if err != nil {
 		return toolError("%s", s.serviceUnavailable(ctx, serviceName))
 	}
@@ -1050,7 +1049,7 @@ func (s *MCPServer) handleDelete(
 			"accidental full-table deletes. Example: id = 42")
 	}
 
-	conn, err := s.registry.Get(serviceName)
+	conn, err := s.registry.GetContext(ctx, serviceName)
 	if err != nil {
 		return toolError("%s", s.serviceUnavailable(ctx, serviceName))
 	}
@@ -1130,23 +1129,12 @@ func (s *MCPServer) handleRawSQL(
 	}
 
 	params := getAnySliceArg(request, "params")
-	timeoutSec := optionalInt(request, "timeout", 30)
 	limit := clamp(optionalInt(request, "limit", 100), 1, 10000)
 
-	conn, err := s.registry.Get(serviceName)
+	conn, err := s.registry.GetContext(ctx, serviceName)
 	if err != nil {
 		return toolError("%s", s.serviceUnavailable(ctx, serviceName))
 	}
-
-	// Apply timeout.
-	if timeoutSec < 1 {
-		timeoutSec = 30
-	}
-	if timeoutSec > 300 {
-		timeoutSec = 300
-	}
-	queryCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
-	defer cancel()
 
 	// Convert params to []interface{} for the query.
 	var queryParams []interface{}
@@ -1155,7 +1143,7 @@ func (s *MCPServer) handleRawSQL(
 	}
 
 	db := conn.DB()
-	rows, err := db.QueryxContext(queryCtx, sqlStr, queryParams...)
+	rows, err := db.QueryxContext(ctx, sqlStr, queryParams...)
 	if err != nil {
 		return toolError("SQL execution failed: %v", err)
 	}

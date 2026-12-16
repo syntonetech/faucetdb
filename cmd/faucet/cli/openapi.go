@@ -76,16 +76,7 @@ func runOpenAPI(serviceName string, all bool, outputFile, baseURL string) error 
 				continue
 			}
 
-			cfg := connector.ConnectionConfig{
-				Driver:          svc.Driver,
-				DSN:             svc.DSN,
-				PrivateKeyPath:  svc.PrivateKeyPath,
-				SchemaName:      svc.Schema,
-				MaxOpenConns:    svc.Pool.MaxOpenConns,
-				MaxIdleConns:    svc.Pool.MaxIdleConns,
-				ConnMaxLifetime: svc.Pool.ConnMaxLifetime,
-				ConnMaxIdleTime: svc.Pool.ConnMaxIdleTime,
-			}
+			cfg := connector.ConfigFromService(&svc)
 			if err := registry.Connect(svc.Name, cfg); err != nil {
 				return fmt.Errorf("connect service %q: %w", svc.Name, err)
 			}
@@ -119,16 +110,7 @@ func runOpenAPI(serviceName string, all bool, outputFile, baseURL string) error 
 			return fmt.Errorf("look up service %q: %w", serviceName, err)
 		}
 
-		cfg := connector.ConnectionConfig{
-			Driver:          svc.Driver,
-			DSN:             svc.DSN,
-			PrivateKeyPath:  svc.PrivateKeyPath,
-			SchemaName:      svc.Schema,
-			MaxOpenConns:    svc.Pool.MaxOpenConns,
-			MaxIdleConns:    svc.Pool.MaxIdleConns,
-			ConnMaxLifetime: svc.Pool.ConnMaxLifetime,
-			ConnMaxIdleTime: svc.Pool.ConnMaxIdleTime,
-		}
+		cfg := connector.ConfigFromService(svc)
 		if err := registry.Connect(svc.Name, cfg); err != nil {
 			return fmt.Errorf("connect: %w", err)
 		}

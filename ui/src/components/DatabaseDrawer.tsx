@@ -76,6 +76,11 @@ export function useDatabaseEditor({ open, editing, initialEngine, onSaved }: Dat
   const currentForm = useRef(form);
   currentForm.current = form;
 
+  function validateForm(f: DbForm): FormErrors {
+    const legacyPoolUnchanged = !!editing && f.legacyPoolSemantics && !f.restoreResourceDefaults && JSON.stringify(f.pool) === JSON.stringify(initial.pool);
+    return validateDbForm(f, !!editing, t, legacyPoolUnchanged);
+  }
+
   useEffect(() => {
     if (!open) return;
     const f = editing ? dbFormFromService(editing) : emptyDbForm(initialEngine || 'postgres');
@@ -106,7 +111,7 @@ export function useDatabaseEditor({ open, editing, initialEngine, onSaved }: Dat
     setOfferSaveAnyway(false);
     setSaveError(null);
     // Clear field errors as they get fixed.
-    if (Object.keys(errors).length) setErrors(validateDbForm(f, !!editing));
+    if (Object.keys(errors).length) setErrors(validateForm(f));
   }
 
   async function discoverDatabases() {
@@ -130,7 +135,7 @@ export function useDatabaseEditor({ open, editing, initialEngine, onSaved }: Dat
   }
 
   async function runTest(): Promise<ProbeResult | null> {
-    const errs = validateDbForm(form, !!editing);
+    const errs = validateForm(form);
     // A test doesn't need an API name yet.
     delete errs.name;
     setErrors(errs);
@@ -153,6 +158,11 @@ export function useDatabaseEditor({ open, editing, initialEngine, onSaved }: Dat
       read_only: body.read_only,
       raw_sql_allowed: body.raw_sql_allowed,
     };
+    if (form.restoreResourceDefaults) out.restore_resource_defaults = true;
+    else if (JSON.stringify(body.pool) !== JSON.stringify(before.pool) || JSON.stringify(body.timeouts) !== JSON.stringify(before.timeouts)) {
+      out.pool = body.pool;
+      out.timeouts = body.timeouts;
+    }
     if (form.name.trim() !== initial.name.trim()) out.name = form.name.trim();
     // Send schema whenever it changed, including clearing it.
     if (form.schema.trim() !== initial.schema.trim()) out.schema = form.schema.trim();
@@ -167,7 +177,7 @@ export function useDatabaseEditor({ open, editing, initialEngine, onSaved }: Dat
   }
 
   async function save(force = false) {
-    const errs = validateDbForm(form, !!editing);
+    const errs = validateForm(form);
     setErrors(errs);
     if (Object.keys(errs).length) return;
     setSaveError(null);

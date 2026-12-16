@@ -82,23 +82,27 @@ func (s *Store) Close() error {
 // We use it for sqlx scanning because model.ServiceConfig has a nested Pool
 // struct that doesn't map directly to columns.
 type serviceRow struct {
-	ID                int64     `db:"id"`
-	Name              string    `db:"name"`
-	Label             string    `db:"label"`
-	Driver            string    `db:"driver"`
-	DSN               string    `db:"dsn"`
-	PrivateKeyPath    string    `db:"private_key_path"`
-	SchemaName        string    `db:"schema_name"`
-	ReadOnly          bool      `db:"read_only"`
-	RawSQLAllowed     bool      `db:"raw_sql_allowed"`
-	IsActive          bool      `db:"is_active"`
-	SchemaLock        string    `db:"schema_lock"`
-	MaxOpenConns      int       `db:"max_open_conns"`
-	MaxIdleConns      int       `db:"max_idle_conns"`
-	ConnMaxLifetimeMs int64     `db:"conn_max_lifetime_ms"`
-	ConnMaxIdleTimeMs int64     `db:"conn_max_idle_time_ms"`
-	CreatedAt         time.Time `db:"created_at"`
-	UpdatedAt         time.Time `db:"updated_at"`
+	ID                    int64     `db:"id"`
+	Name                  string    `db:"name"`
+	Label                 string    `db:"label"`
+	Driver                string    `db:"driver"`
+	DSN                   string    `db:"dsn"`
+	PrivateKeyPath        string    `db:"private_key_path"`
+	SchemaName            string    `db:"schema_name"`
+	ReadOnly              bool      `db:"read_only"`
+	RawSQLAllowed         bool      `db:"raw_sql_allowed"`
+	IsActive              bool      `db:"is_active"`
+	SchemaLock            string    `db:"schema_lock"`
+	MaxOpenConns          int       `db:"max_open_conns"`
+	MaxIdleConns          int       `db:"max_idle_conns"`
+	ConnMaxLifetimeMs     int64     `db:"conn_max_lifetime_ms"`
+	ConnMaxIdleTimeMs     int64     `db:"conn_max_idle_time_ms"`
+	ConnectTimeoutMs      int64     `db:"connect_timeout_ms"`
+	DefaultQueryTimeoutMs int64     `db:"default_query_timeout_ms"`
+	MaxQueryTimeoutMs     int64     `db:"max_query_timeout_ms"`
+	PoolConfigVersion     int       `db:"pool_config_version"`
+	CreatedAt             time.Time `db:"created_at"`
+	UpdatedAt             time.Time `db:"updated_at"`
 }
 
 func serviceRowFromModel(svc *model.ServiceConfig) serviceRow {
@@ -107,23 +111,27 @@ func serviceRowFromModel(svc *model.ServiceConfig) serviceRow {
 		schemaLock = "none"
 	}
 	return serviceRow{
-		ID:                svc.ID,
-		Name:              svc.Name,
-		Label:             svc.Label,
-		Driver:            svc.Driver,
-		DSN:               svc.DSN,
-		PrivateKeyPath:    svc.PrivateKeyPath,
-		SchemaName:        svc.Schema,
-		ReadOnly:          svc.ReadOnly,
-		RawSQLAllowed:     svc.RawSQL,
-		IsActive:          svc.IsActive,
-		SchemaLock:        schemaLock,
-		MaxOpenConns:      svc.Pool.MaxOpenConns,
-		MaxIdleConns:      svc.Pool.MaxIdleConns,
-		ConnMaxLifetimeMs: svc.Pool.ConnMaxLifetime.Milliseconds(),
-		ConnMaxIdleTimeMs: svc.Pool.ConnMaxIdleTime.Milliseconds(),
-		CreatedAt:         svc.CreatedAt,
-		UpdatedAt:         svc.UpdatedAt,
+		ID:                    svc.ID,
+		Name:                  svc.Name,
+		Label:                 svc.Label,
+		Driver:                svc.Driver,
+		DSN:                   svc.DSN,
+		PrivateKeyPath:        svc.PrivateKeyPath,
+		SchemaName:            svc.Schema,
+		ReadOnly:              svc.ReadOnly,
+		RawSQLAllowed:         svc.RawSQL,
+		IsActive:              svc.IsActive,
+		SchemaLock:            schemaLock,
+		MaxOpenConns:          svc.Pool.MaxOpenConns,
+		MaxIdleConns:          svc.Pool.MaxIdleConns,
+		ConnMaxLifetimeMs:     svc.Pool.ConnMaxLifetime.Milliseconds(),
+		ConnMaxIdleTimeMs:     svc.Pool.ConnMaxIdleTime.Milliseconds(),
+		ConnectTimeoutMs:      svc.Timeouts.ConnectTimeout.Milliseconds(),
+		DefaultQueryTimeoutMs: svc.Timeouts.DefaultQueryTimeout.Milliseconds(),
+		MaxQueryTimeoutMs:     svc.Timeouts.MaxQueryTimeout.Milliseconds(),
+		PoolConfigVersion:     svc.PoolConfigVersion,
+		CreatedAt:             svc.CreatedAt,
+		UpdatedAt:             svc.UpdatedAt,
 	}
 }
 
@@ -145,9 +153,16 @@ func (r serviceRow) toModel() model.ServiceConfig {
 			MaxIdleConns:    r.MaxIdleConns,
 			ConnMaxLifetime: time.Duration(r.ConnMaxLifetimeMs) * time.Millisecond,
 			ConnMaxIdleTime: time.Duration(r.ConnMaxIdleTimeMs) * time.Millisecond,
+			PingInterval:    model.DefaultPoolConfig().PingInterval,
 		},
-		CreatedAt: r.CreatedAt,
-		UpdatedAt: r.UpdatedAt,
+		Timeouts: model.TimeoutConfig{
+			ConnectTimeout:      time.Duration(r.ConnectTimeoutMs) * time.Millisecond,
+			DefaultQueryTimeout: time.Duration(r.DefaultQueryTimeoutMs) * time.Millisecond,
+			MaxQueryTimeout:     time.Duration(r.MaxQueryTimeoutMs) * time.Millisecond,
+		},
+		PoolConfigVersion: r.PoolConfigVersion,
+		CreatedAt:         r.CreatedAt,
+		UpdatedAt:         r.UpdatedAt,
 	}
 }
 
@@ -163,10 +178,12 @@ func (s *Store) CreateService(ctx context.Context, svc *model.ServiceConfig) err
 	const q = `INSERT INTO services
 		(name, label, driver, dsn, private_key_path, schema_name, read_only, raw_sql_allowed, is_active, schema_lock,
 		 max_open_conns, max_idle_conns, conn_max_lifetime_ms, conn_max_idle_time_ms,
+		connect_timeout_ms, default_query_timeout_ms, max_query_timeout_ms, pool_config_version,
 		 created_at, updated_at)
 		VALUES
 		(:name, :label, :driver, :dsn, :private_key_path, :schema_name, :read_only, :raw_sql_allowed, :is_active, :schema_lock,
 		 :max_open_conns, :max_idle_conns, :conn_max_lifetime_ms, :conn_max_idle_time_ms,
+		:connect_timeout_ms, :default_query_timeout_ms, :max_query_timeout_ms, :pool_config_version,
 		 :created_at, :updated_at)`
 
 	result, err := s.db.NamedExecContext(ctx, q, row)
@@ -233,7 +250,9 @@ func (s *Store) UpdateService(ctx context.Context, svc *model.ServiceConfig) err
 		schema_name = :schema_name, read_only = :read_only, raw_sql_allowed = :raw_sql_allowed,
 		is_active = :is_active, schema_lock = :schema_lock, max_open_conns = :max_open_conns,
 		max_idle_conns = :max_idle_conns, conn_max_lifetime_ms = :conn_max_lifetime_ms,
-		conn_max_idle_time_ms = :conn_max_idle_time_ms, updated_at = :updated_at
+		conn_max_idle_time_ms = :conn_max_idle_time_ms,
+		connect_timeout_ms = :connect_timeout_ms, default_query_timeout_ms = :default_query_timeout_ms,
+		max_query_timeout_ms = :max_query_timeout_ms, pool_config_version = :pool_config_version, updated_at = :updated_at
 		WHERE id = :id`
 
 	result, err := s.db.NamedExecContext(ctx, q, row)
@@ -266,7 +285,9 @@ func (s *Store) UpdateServiceAndRename(ctx context.Context, svc *model.ServiceCo
 		schema_name = :schema_name, read_only = :read_only, raw_sql_allowed = :raw_sql_allowed,
 		is_active = :is_active, schema_lock = :schema_lock, max_open_conns = :max_open_conns,
 		max_idle_conns = :max_idle_conns, conn_max_lifetime_ms = :conn_max_lifetime_ms,
-		conn_max_idle_time_ms = :conn_max_idle_time_ms, updated_at = :updated_at
+		conn_max_idle_time_ms = :conn_max_idle_time_ms,
+		connect_timeout_ms = :connect_timeout_ms, default_query_timeout_ms = :default_query_timeout_ms,
+		max_query_timeout_ms = :max_query_timeout_ms, pool_config_version = :pool_config_version, updated_at = :updated_at
 		WHERE id = :id AND name = :old_name`
 	rowWithOldName := struct {
 		serviceRow

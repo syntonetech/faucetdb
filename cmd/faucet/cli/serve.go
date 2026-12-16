@@ -232,16 +232,7 @@ func runServe(host string, port int, noUI, dev bool) error {
 		if !svc.IsActive {
 			continue
 		}
-		cfg := connector.ConnectionConfig{
-			Driver:          svc.Driver,
-			DSN:             connector.SanitizeDSN(svc.Driver, svc.DSN),
-			PrivateKeyPath:  svc.PrivateKeyPath,
-			SchemaName:      svc.Schema,
-			MaxOpenConns:    svc.Pool.MaxOpenConns,
-			MaxIdleConns:    svc.Pool.MaxIdleConns,
-			ConnMaxLifetime: svc.Pool.ConnMaxLifetime,
-			ConnMaxIdleTime: svc.Pool.ConnMaxIdleTime,
-		}
+		cfg := connector.ConfigFromService(&svc)
 		if err := registry.Connect(svc.Name, cfg); err != nil {
 			logger.Error("failed to connect service", "service", svc.Name, "error", err)
 		} else {

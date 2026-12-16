@@ -37,6 +37,14 @@ export interface DbForm {
   schema: string;
   readOnly: boolean;
   rawSql: boolean;
+  pool: { maxOpenConns: string; maxIdleConns: string; maxLifetimeSeconds: string; maxIdleTimeSeconds: string };
+  timeouts: { connectTimeoutSeconds: string; defaultQueryTimeoutSeconds: string; maxQueryTimeoutSeconds: string };
+  restoreResourceDefaults: boolean;
+  legacyPoolSemantics: boolean;
+}
+
+function supportsConnectionTimeout(driver: string): boolean {
+  return ['mssql', 'postgres', 'mysql'].includes(driver);
 }
 
 export function emptyDbForm(engine: EngineId = 'postgres'): DbForm {
@@ -62,6 +70,14 @@ export function emptyDbForm(engine: EngineId = 'postgres'): DbForm {
     schema: '',
     readOnly: false,
     rawSql: false,
+    pool: { maxOpenConns: '10', maxIdleConns: '2', maxLifetimeSeconds: '300', maxIdleTimeSeconds: '60' },
+    timeouts: {
+      connectTimeoutSeconds: supportsConnectionTimeout(engineById(engine).driver) ? '10' : '',
+      defaultQueryTimeoutSeconds: '30',
+      maxQueryTimeoutSeconds: '120',
+    },
+    restoreResourceDefaults: false,
+    legacyPoolSemantics: false,
   };
 }
 
@@ -74,6 +90,9 @@ export interface ServiceRecord {
   schema?: string;
   read_only: boolean;
   raw_sql_allowed: boolean;
+  pool?: { max_open_conns?: number; max_idle_conns?: number; conn_max_lifetime_seconds?: number; conn_max_idle_time_seconds?: number };
+  timeouts?: { connect_timeout_seconds?: number | null; default_query_timeout_seconds?: number; max_query_timeout_seconds?: number };
+  pool_config_version?: number;
   is_active: boolean;
   schema_lock?: string;
   private_key_path?: string;
@@ -109,21 +128,33 @@ export function dbFormFromService(svc: ServiceRecord): DbForm {
     schema: svc.driver === 'snowflake' ? c.schema || svc.schema || '' : svc.schema || '',
     readOnly: svc.read_only,
     rawSql: svc.raw_sql_allowed,
+    pool: {
+      maxOpenConns: String(svc.pool?.max_open_conns ?? 10),
+      maxIdleConns: String(svc.pool?.max_idle_conns ?? 2),
+      maxLifetimeSeconds: String(svc.pool?.conn_max_lifetime_seconds ?? 300),
+      maxIdleTimeSeconds: String(svc.pool?.conn_max_idle_time_seconds ?? 60),
+    },
+    timeouts: {
+      connectTimeoutSeconds: svc.timeouts?.connect_timeout_seconds == null ? (supportsConnectionTimeout(svc.driver) ? '10' : '') : String(svc.timeouts.connect_timeout_seconds),
+      defaultQueryTimeoutSeconds: String(svc.timeouts?.default_query_timeout_seconds ?? 30),
+      maxQueryTimeoutSeconds: String(svc.timeouts?.max_query_timeout_seconds ?? 120),
+    },
+    restoreResourceDefaults: false,
+    legacyPoolSemantics: svc.pool_config_version === 0 && (svc.pool?.max_open_conns === 0 || svc.pool?.max_idle_conns === 0),
   };
 }
 
-export type FormErrors = Partial<Record<'name' | 'host' | 'port' | 'database' | 'path' | 'account' | 'username' | 'dsn' | 'privateKeyPath', string>>;
+export type FormErrors = Partial<Record<'name' | 'host' | 'port' | 'database' | 'path' | 'account' | 'username' | 'dsn' | 'privateKeyPath' | 'maxOpenConns' | 'maxIdleConns' | 'maxLifetimeSeconds' | 'maxIdleTimeSeconds' | 'connectTimeoutSeconds' | 'defaultQueryTimeoutSeconds' | 'maxQueryTimeoutSeconds', string>>;
 
-export function validateDbForm(f: DbForm, editing: boolean): FormErrors {
+export function validateDbForm(f: DbForm, editing: boolean, translate?: (key: string) => string, skipPoolValidation = false): FormErrors {
   const e: FormErrors = {};
+  const resourceError = (key: string, fallback: string) => translate?.(`database.${key}`) || fallback;
   const engine = engineById(f.engine);
   if (!f.name) e.name = 'Give this database an API name.';
   else if (f.name.length > 48 || !API_NAME_PATTERN.test(f.name) || f.name.toLowerCase() === 'system') e.name = 'Use a non-reserved API name with up to 48 letters, numbers, dashes or underscores.';
   if (f.mode === 'dsn') {
     if (!f.dsn.trim() && !editing) e.dsn = 'Paste a connection string.';
-    return e;
-  }
-  if (engine.kind === 'network') {
+  } else if (engine.kind === 'network') {
     if (!f.host.trim()) e.host = 'Enter the server host name or IP address.';
     if (f.port && !/^\d+$/.test(f.port)) e.port = 'Ports are numbers.';
     else if (f.port && (+f.port < 1 || +f.port > 65535)) e.port = 'Use a port between 1 and 65535.';
@@ -135,6 +166,25 @@ export function validateDbForm(f: DbForm, editing: boolean): FormErrors {
     if (!f.username.trim()) e.username = 'Enter the Snowflake user.';
     if (f.authMethod === 'keypair' && !f.privateKeyPath.trim()) e.privateKeyPath = 'Enter the path to the private key file.';
   }
+  const numeric = (value: string) => /^\d+$/.test(value) ? Number(value) : NaN;
+  const maxOpen = numeric(f.pool.maxOpenConns);
+  const maxIdle = numeric(f.pool.maxIdleConns);
+  const lifetime = numeric(f.pool.maxLifetimeSeconds);
+  const idleTime = numeric(f.pool.maxIdleTimeSeconds);
+  if (!skipPoolValidation) {
+    if (!Number.isInteger(maxOpen) || maxOpen < 1 || maxOpen > 1000) e.maxOpenConns = resourceError('invalidMaxOpenConnections', 'Use a whole number from 1 to 1000.');
+    if (!Number.isInteger(maxIdle) || maxIdle < 0 || maxIdle > maxOpen) e.maxIdleConns = resourceError('invalidMaxIdleConnections', 'Use a whole number from 0 to the maximum connection count.');
+    if (!Number.isInteger(lifetime) || lifetime < 0 || lifetime > 31536000) e.maxLifetimeSeconds = resourceError('invalidConnectionLifetime', 'Use a whole number from 0 to 31536000 seconds.');
+    if (!Number.isInteger(idleTime) || idleTime < 0 || idleTime > 31536000) e.maxIdleTimeSeconds = resourceError('invalidConnectionIdleTime', 'Use a whole number from 0 to 31536000 seconds.');
+  }
+  if (supportsConnectionTimeout(engine.driver)) {
+    const connect = numeric(f.timeouts.connectTimeoutSeconds);
+    if (!Number.isInteger(connect) || connect < 1 || connect > 300) e.connectTimeoutSeconds = resourceError('invalidConnectionTimeout', 'Use a whole number from 1 to 300 seconds.');
+  }
+  const query = numeric(f.timeouts.defaultQueryTimeoutSeconds);
+  const maxQuery = numeric(f.timeouts.maxQueryTimeoutSeconds);
+  if (!Number.isInteger(query) || query < 1 || query > 3600) e.defaultQueryTimeoutSeconds = resourceError('invalidDefaultQueryTimeout', 'Use a whole number from 1 to 3600 seconds.');
+  if (!Number.isInteger(maxQuery) || maxQuery < query || maxQuery > 3600) e.maxQueryTimeoutSeconds = resourceError('invalidMaxQueryTimeout', 'Use a whole number from the default timeout to 3600 seconds.');
   return e;
 }
 
@@ -146,6 +196,17 @@ export function dbFormToRequest(f: DbForm) {
     driver: engine.driver,
     read_only: f.readOnly,
     raw_sql_allowed: f.rawSql,
+    pool: {
+      max_open_conns: Number(f.pool.maxOpenConns),
+      max_idle_conns: Number(f.pool.maxIdleConns),
+      conn_max_lifetime_seconds: Number(f.pool.maxLifetimeSeconds),
+      conn_max_idle_time_seconds: Number(f.pool.maxIdleTimeSeconds),
+    },
+    timeouts: {
+      ...(supportsConnectionTimeout(engine.driver) ? { connect_timeout_seconds: Number(f.timeouts.connectTimeoutSeconds) } : {}),
+      default_query_timeout_seconds: Number(f.timeouts.defaultQueryTimeoutSeconds),
+      max_query_timeout_seconds: Number(f.timeouts.maxQueryTimeoutSeconds),
+    },
   };
   if (f.schema.trim()) body.schema = f.schema.trim();
   if (engine.kind === 'snowflake' && f.authMethod === 'keypair' && f.privateKeyPath.trim()) {
@@ -271,12 +332,14 @@ export function ConnectionForm({ form, onChange, errors, editing = false, showAd
 }) {
   const { t } = useI18n();
   const engine = engineById(form.engine);
-  const [advancedOpen, setAdvancedOpen] = useState(form.readOnly || form.rawSql || (!!form.schema && engine.kind !== 'snowflake'));
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [pastedHint, setPastedHint] = useState(false);
   const ids = {
     name: useId('name'), host: useId('host'), port: useId('port'), db: useId('db'), user: useId('user'), pass: useId('pass'),
     ssl: useId('ssl'), path: useId('path'), account: useId('acct'), wh: useId('wh'), role: useId('role'), schema: useId('schema'),
     key: useId('key'), dsn: useId('dsn'),
+    maxOpen: useId('max-open'), maxIdle: useId('max-idle'), lifetime: useId('lifetime'), idleTime: useId('idle-time'),
+    connectTimeout: useId('connect-timeout'), defaultQueryTimeout: useId('default-query-timeout'), maxQueryTimeout: useId('max-query-timeout'),
   };
   const formRef = useRef(form);
   formRef.current = form;
@@ -284,6 +347,7 @@ export function ConnectionForm({ form, onChange, errors, editing = false, showAd
   /** Update fields; keep the API name in sync with the database name until edited. */
   const set = (patch: Partial<DbForm>) => {
     const next = { ...formRef.current, ...patch };
+    if ('pool' in patch || 'timeouts' in patch) next.restoreResourceDefaults = false;
     if (!next.nameEdited && !editing) {
       const source = engine.kind === 'file' ? next.path : next.database;
       next.name = slugify(source || '');
@@ -546,6 +610,50 @@ export function ConnectionForm({ form, onChange, errors, editing = false, showAd
                   <Input id={ids.schema} value={form.schema} onValue={(schema) => set({ schema })} placeholder={engine.defaultSchema || ''} spellcheck={false} />
                 </Field>
               )}
+              <div class="border-t border-line pt-4 flex flex-col gap-3">
+                <div>
+                  <h4 class="text-sm font-medium text-fg">{t('database.connectionPool')}</h4>
+                  <p class="text-xs text-fg-muted mt-1">{t('database.connectionPoolHelp')}</p>
+                </div>
+                {form.legacyPoolSemantics && <Notice tone="warn">{t('database.legacyPoolZeroSemantics')}</Notice>}
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <Field label={t('database.maxOpenConnections')} htmlFor={ids.maxOpen} error={errors.maxOpenConns} hint={t('database.maxOpenConnectionsHelp')}>
+                    <Input id={ids.maxOpen} type="number" min="1" max="1000" step="1" inputMode="numeric" value={form.pool.maxOpenConns} onValue={(value) => set({ pool: { ...form.pool, maxOpenConns: value } })} invalid={!!errors.maxOpenConns} />
+                  </Field>
+                  <Field label={t('database.maxIdleConnections')} htmlFor={ids.maxIdle} error={errors.maxIdleConns} hint={t('database.maxIdleConnectionsHelp')}>
+                    <Input id={ids.maxIdle} type="number" min="0" max="1000" step="1" inputMode="numeric" value={form.pool.maxIdleConns} onValue={(value) => set({ pool: { ...form.pool, maxIdleConns: value } })} invalid={!!errors.maxIdleConns} />
+                  </Field>
+                  <Field label={t('database.connectionMaxLifetime')} htmlFor={ids.lifetime} error={errors.maxLifetimeSeconds} hint={t('database.connectionMaxLifetimeHelp')}>
+                    <Input id={ids.lifetime} type="number" min="0" max="31536000" step="1" inputMode="numeric" value={form.pool.maxLifetimeSeconds} onValue={(value) => set({ pool: { ...form.pool, maxLifetimeSeconds: value } })} invalid={!!errors.maxLifetimeSeconds} />
+                  </Field>
+                  <Field label={t('database.connectionMaxIdleTime')} htmlFor={ids.idleTime} error={errors.maxIdleTimeSeconds} hint={t('database.connectionMaxIdleTimeHelp')}>
+                    <Input id={ids.idleTime} type="number" min="0" max="31536000" step="1" inputMode="numeric" value={form.pool.maxIdleTimeSeconds} onValue={(value) => set({ pool: { ...form.pool, maxIdleTimeSeconds: value } })} invalid={!!errors.maxIdleTimeSeconds} />
+                  </Field>
+                </div>
+              </div>
+              <div class="border-t border-line pt-4 flex flex-col gap-3">
+                <div>
+                  <h4 class="text-sm font-medium text-fg">{t('database.timeoutSettings')}</h4>
+                  <p class="text-xs text-fg-muted mt-1">{t('database.timeoutSettingsHelp')}</p>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {['mssql', 'postgres', 'mysql'].includes(engine.driver) && (
+                    <Field label={t('database.connectionTimeout')} htmlFor={ids.connectTimeout} error={errors.connectTimeoutSeconds} hint={t('database.connectionTimeoutHelp')}>
+                      <Input id={ids.connectTimeout} type="number" min="1" max="300" step="1" inputMode="numeric" value={form.timeouts.connectTimeoutSeconds} onValue={(value) => set({ timeouts: { ...form.timeouts, connectTimeoutSeconds: value } })} invalid={!!errors.connectTimeoutSeconds} />
+                    </Field>
+                  )}
+                  <Field label={t('database.defaultQueryTimeout')} htmlFor={ids.defaultQueryTimeout} error={errors.defaultQueryTimeoutSeconds} hint={t('database.defaultQueryTimeoutHelp')}>
+                    <Input id={ids.defaultQueryTimeout} type="number" min="1" max="3600" step="1" inputMode="numeric" value={form.timeouts.defaultQueryTimeoutSeconds} onValue={(value) => set({ timeouts: { ...form.timeouts, defaultQueryTimeoutSeconds: value } })} invalid={!!errors.defaultQueryTimeoutSeconds} />
+                  </Field>
+                  <Field label={t('database.maxQueryTimeout')} htmlFor={ids.maxQueryTimeout} error={errors.maxQueryTimeoutSeconds} hint={t('database.maxQueryTimeoutHelp')}>
+                    <Input id={ids.maxQueryTimeout} type="number" min="1" max="3600" step="1" inputMode="numeric" value={form.timeouts.maxQueryTimeoutSeconds} onValue={(value) => set({ timeouts: { ...form.timeouts, maxQueryTimeoutSeconds: value } })} invalid={!!errors.maxQueryTimeoutSeconds} />
+                  </Field>
+                </div>
+              </div>
+              <div class="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
+                <p class="text-xs text-fg-muted">{t('database.httpTimeoutNote')}</p>
+                <Button type="button" variant="secondary" size="sm" onClick={() => onChange({ ...form, pool: { maxOpenConns: '10', maxIdleConns: '2', maxLifetimeSeconds: '300', maxIdleTimeSeconds: '60' }, timeouts: { connectTimeoutSeconds: ['mssql', 'postgres', 'mysql'].includes(engine.driver) ? '10' : '', defaultQueryTimeoutSeconds: '30', maxQueryTimeoutSeconds: '120' }, restoreResourceDefaults: true, legacyPoolSemantics: false })}>{t('database.restoreResourceDefaults')}</Button>
+              </div>
             </div>
           )}
         </section>

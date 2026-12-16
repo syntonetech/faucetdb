@@ -10,6 +10,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/faucetdb/faucet/internal/connector"
+	"github.com/faucetdb/faucet/internal/model"
 )
 
 // SQLiteConnector implements connector.Connector for SQLite databases.
@@ -27,22 +28,14 @@ func New() connector.Connector {
 // The DSN should be a file path (e.g., "/path/to/db.sqlite") or ":memory:"
 // for an in-memory database. Query parameters like ?_journal_mode=WAL are supported.
 func (c *SQLiteConnector) Connect(cfg connector.ConnectionConfig) error {
-	db, err := sqlx.Connect("sqlite", cfg.DSN)
+	db, err := sqlx.Open("sqlite", cfg.DSN)
 	if err != nil {
 		return fmt.Errorf("sqlite connect: %w", err)
 	}
-
-	if cfg.MaxOpenConns > 0 {
-		db.SetMaxOpenConns(cfg.MaxOpenConns)
-	}
-	if cfg.MaxIdleConns > 0 {
-		db.SetMaxIdleConns(cfg.MaxIdleConns)
-	}
-	if cfg.ConnMaxLifetime > 0 {
-		db.SetConnMaxLifetime(cfg.ConnMaxLifetime)
-	}
-	if cfg.ConnMaxIdleTime > 0 {
-		db.SetConnMaxIdleTime(cfg.ConnMaxIdleTime)
+	connector.ApplyPoolConfig(db, connector.PoolFromConnectionConfig(cfg))
+	if err := connector.PingWithConnectTimeout(db, cfg.ConnectTimeout); err != nil {
+		_ = db.Close()
+		return fmt.Errorf("sqlite connect: %w", err)
 	}
 
 	if cfg.SchemaName != "" {
@@ -51,6 +44,13 @@ func (c *SQLiteConnector) Connect(cfg connector.ConnectionConfig) error {
 
 	c.db = db
 	return nil
+}
+
+// ConfigurePool updates the existing SQLite pool without replacing it.
+func (c *SQLiteConnector) ConfigurePool(pool model.PoolConfig) {
+	if c.db != nil {
+		connector.ApplyPoolConfig(c.db, pool)
+	}
 }
 
 // BeginTx starts a new database transaction with the given options.

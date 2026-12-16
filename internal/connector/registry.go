@@ -2,132 +2,285 @@ package connector
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
 )
 
-// Factory is a function that creates a new Connector instance.
+// Factory creates a connector instance.
 type Factory func() Connector
 
-// Registry manages connector factories and active connections.
+type registryEntry struct {
+	conn     Connector
+	config   ConnectionConfig
+	leases   int
+	retired  bool
+	disposed bool
+}
+
+// Registry manages connector factories and active per-service connections.
+// Entries are leased for the duration of each HTTP/MCP request so replacement
+// can stop new work on an old pool without interrupting work already using it.
 type Registry struct {
 	mu        sync.RWMutex
 	factories map[string]Factory
-	active    map[string]Connector // keyed by service name
+	active    map[string]*registryEntry
 }
 
-// NewRegistry creates a new empty Registry.
+type serviceLeaseKey struct{}
+
+type serviceLease struct {
+	registry *Registry
+	name     string
+	conn     Connector
+}
+
+// NewRegistry creates an empty registry.
 func NewRegistry() *Registry {
-	return &Registry{
-		factories: make(map[string]Factory),
-		active:    make(map[string]Connector),
-	}
+	return &Registry{factories: make(map[string]Factory), active: make(map[string]*registryEntry)}
 }
 
-// RegisterDriver registers a connector factory for a driver type.
+// RegisterDriver registers a connector factory.
 func (r *Registry) RegisterDriver(driver string, factory Factory) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.factories[driver] = factory
 }
 
-// Connect creates a new connector for the given driver and connects it.
-func (r *Registry) Connect(serviceName string, cfg ConnectionConfig) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
+// Prepare creates and validates a connector without changing the active
+// registry. It is used by administrative updates to verify a replacement
+// before persisting it.
+func (r *Registry) Prepare(cfg ConnectionConfig) (Connector, error) {
+	r.mu.RLock()
 	factory, ok := r.factories[cfg.Driver]
+	available := r.availableDriversLocked()
+	r.mu.RUnlock()
 	if !ok {
-		return fmt.Errorf("unsupported driver: %s (available: %v)", cfg.Driver, r.availableDrivers())
+		return nil, fmt.Errorf("unsupported driver: %s (available: %v)", cfg.Driver, available)
 	}
-
 	conn := factory()
 	if err := conn.Connect(cfg); err != nil {
-		return fmt.Errorf("failed to connect service %q: %w", serviceName, err)
-	}
-
-	// Close existing connection if any
-	if existing, ok := r.active[serviceName]; ok {
-		existing.Disconnect()
-	}
-
-	r.active[serviceName] = conn
-	return nil
-}
-
-// Get returns the connector for a service.
-func (r *Registry) Get(serviceName string) (Connector, error) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
-	conn, ok := r.active[serviceName]
-	if !ok {
-		return nil, fmt.Errorf("service %q not found (available: %v)", serviceName, r.activeServices())
+		_ = conn.Disconnect()
+		return nil, fmt.Errorf("database connection could not be established")
 	}
 	return conn, nil
 }
 
-// Disconnect removes and disconnects a service.
-func (r *Registry) Disconnect(serviceName string) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	conn, ok := r.active[serviceName]
-	if !ok {
-		return fmt.Errorf("service %q not found", serviceName)
+// Connect prepares and atomically installs a connector. If the new connection
+// fails, the current connector remains available.
+func (r *Registry) Connect(serviceName string, cfg ConnectionConfig) error {
+	conn, err := r.Prepare(cfg)
+	if err != nil {
+		return fmt.Errorf("failed to connect service %q: %w", serviceName, err)
 	}
-
-	err := conn.Disconnect()
-	delete(r.active, serviceName)
-	return err
+	if err := r.CommitServiceConfig(serviceName, serviceName, cfg, conn, true, func() error { return nil }); err != nil {
+		return err
+	}
+	return nil
 }
 
-// CloseAll disconnects all services.
+// CommitServiceConfig runs save while preventing conflicting registry edits,
+// then applies the matching runtime change under the same lock. save must be a
+// short local persistence operation; no database network calls belong in it.
+func (r *Registry) CommitServiceConfig(oldName, newName string, cfg ConnectionConfig, candidate Connector, active bool, save func() error) error {
+	r.mu.Lock()
+	if newName != oldName {
+		if _, exists := r.active[newName]; exists {
+			r.mu.Unlock()
+			if candidate != nil {
+				_ = candidate.Disconnect()
+			}
+			return fmt.Errorf("service %q is already active", newName)
+		}
+	}
+	if save != nil {
+		if err := save(); err != nil {
+			r.mu.Unlock()
+			if candidate != nil {
+				_ = candidate.Disconnect()
+			}
+			return err
+		}
+	}
+
+	old := r.active[oldName]
+	var dispose Connector
+	switch {
+	case !active:
+		delete(r.active, oldName)
+		dispose = retireEntry(old)
+	case candidate != nil:
+		delete(r.active, oldName)
+		r.active[newName] = &registryEntry{conn: candidate, config: cfg}
+		dispose = retireEntry(old)
+	case old != nil:
+		if newName != oldName {
+			delete(r.active, oldName)
+			r.active[newName] = old
+		}
+		old.config = cfg
+		if poolConfigurer, ok := old.conn.(PoolConfigurer); ok {
+			poolConfigurer.ConfigurePool(PoolFromConnectionConfig(cfg))
+		}
+	}
+	r.mu.Unlock()
+	if dispose != nil {
+		_ = dispose.Disconnect()
+	}
+	return nil
+}
+
+// Get returns the active connector without a lease. It is retained for
+// single-threaded CLI paths and tests; request handlers should use Acquire or
+// GetContext so a live replacement cannot close a pool they are using.
+func (r *Registry) Get(serviceName string) (Connector, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	entry, ok := r.active[serviceName]
+	if !ok {
+		return nil, fmt.Errorf("service %q not found (available: %v)", serviceName, r.activeServicesLocked())
+	}
+	return entry.conn, nil
+}
+
+// Acquire returns a connector, its effective config, and a release function.
+// Release is safe to call once and retires old pools only after the last
+// request holding a lease completes.
+func (r *Registry) Acquire(serviceName string) (Connector, ConnectionConfig, func(), error) {
+	r.mu.Lock()
+	entry, ok := r.active[serviceName]
+	if !ok {
+		r.mu.Unlock()
+		return nil, ConnectionConfig{}, nil, fmt.Errorf("service %q not found (available: %v)", serviceName, r.ListServices())
+	}
+	entry.leases++
+	cfg := entry.config
+	conn := entry.conn
+	r.mu.Unlock()
+
+	var once sync.Once
+	release := func() {
+		once.Do(func() {
+			r.mu.Lock()
+			entry.leases--
+			dispose := Connector(nil)
+			if entry.retired && entry.leases == 0 && !entry.disposed {
+				entry.disposed = true
+				dispose = entry.conn
+			}
+			r.mu.Unlock()
+			if dispose != nil {
+				_ = dispose.Disconnect()
+			}
+		})
+	}
+	return conn, cfg, release, nil
+}
+
+// AcquireContext also associates the lease with ctx so nested handlers use the
+// same connector instead of acquiring a second one.
+func (r *Registry) AcquireContext(ctx context.Context, serviceName string) (context.Context, ConnectionConfig, func(), error) {
+	conn, cfg, release, err := r.Acquire(serviceName)
+	if err != nil {
+		return ctx, ConnectionConfig{}, nil, err
+	}
+	// Keep the connector value in context so a concurrent rename does not
+	// change the service lookup for this request.
+	lease := &serviceLease{registry: r, name: serviceName, conn: conn}
+	return context.WithValue(ctx, serviceLeaseKey{}, lease), cfg, release, nil
+}
+
+// GetContext uses a connector lease already attached to ctx when present.
+func (r *Registry) GetContext(ctx context.Context, serviceName string) (Connector, error) {
+	if lease, ok := ctx.Value(serviceLeaseKey{}).(*serviceLease); ok && lease.registry == r && lease.name == serviceName && lease.conn != nil {
+		return lease.conn, nil
+	}
+	return r.Get(serviceName)
+}
+
+// IsConnected reports whether a service currently has an active connector.
+func (r *Registry) IsConnected(serviceName string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.active[serviceName] != nil
+}
+
+// Disconnect removes a connector. Leased requests are allowed to finish.
+func (r *Registry) Disconnect(serviceName string) error {
+	r.mu.Lock()
+	entry, ok := r.active[serviceName]
+	if !ok {
+		r.mu.Unlock()
+		return fmt.Errorf("service %q not found", serviceName)
+	}
+	delete(r.active, serviceName)
+	dispose := retireEntry(entry)
+	r.mu.Unlock()
+	if dispose != nil {
+		return dispose.Disconnect()
+	}
+	return nil
+}
+
+// CloseAll retires all connectors without interrupting leased operations.
 func (r *Registry) CloseAll() {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	for name, conn := range r.active {
-		conn.Disconnect()
+	var dispose []Connector
+	for name, entry := range r.active {
 		delete(r.active, name)
+		if conn := retireEntry(entry); conn != nil {
+			dispose = append(dispose, conn)
+		}
 	}
+	r.mu.Unlock()
+	for _, conn := range dispose {
+		_ = conn.Disconnect()
+	}
+}
+
+func retireEntry(entry *registryEntry) Connector {
+	if entry == nil {
+		return nil
+	}
+	entry.retired = true
+	if entry.leases == 0 && !entry.disposed {
+		entry.disposed = true
+		return entry.conn
+	}
+	return nil
 }
 
 // ListServices returns active service names.
 func (r *Registry) ListServices() []string {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-
-	names := make([]string, 0, len(r.active))
-	for name := range r.active {
-		names = append(names, name)
-	}
-	return names
+	return r.activeServicesLocked()
 }
 
-// Drivers returns the registered driver names in sorted order.
+// Drivers returns sorted registered driver names.
 func (r *Registry) Drivers() []string {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	d := r.availableDrivers()
-	sort.Strings(d)
-	return d
+	drivers := r.availableDriversLocked()
+	sort.Strings(drivers)
+	return drivers
 }
 
-func (r *Registry) availableDrivers() []string {
+func (r *Registry) availableDriversLocked() []string {
 	drivers := make([]string, 0, len(r.factories))
-	for d := range r.factories {
-		drivers = append(drivers, d)
+	for driver := range r.factories {
+		drivers = append(drivers, driver)
 	}
 	return drivers
 }
 
-func (r *Registry) activeServices() []string {
+func (r *Registry) activeServicesLocked() []string {
 	names := make([]string, 0, len(r.active))
-	for n := range r.active {
-		names = append(names, n)
+	for name := range r.active {
+		names = append(names, name)
 	}
+	sort.Strings(names)
 	return names
 }
 
@@ -136,57 +289,51 @@ type ProbeResult struct {
 	Tables []string
 }
 
-// Probe opens a throwaway connection with cfg, pings it, lists its tables,
-// and closes it again. Nothing is registered, so it is safe to call with
-// unsaved settings from the admin UI's "Test connection" button.
+// Probe opens a temporary connector, verifies it, lists tables, then closes it.
 func (r *Registry) Probe(ctx context.Context, cfg ConnectionConfig) (*ProbeResult, error) {
 	r.mu.RLock()
 	factory, ok := r.factories[cfg.Driver]
-	available := r.availableDrivers()
+	available := r.availableDriversLocked()
 	r.mu.RUnlock()
 	if !ok {
 		return nil, fmt.Errorf("unsupported driver: %s (available: %v)", cfg.Driver, available)
 	}
 
 	type outcome struct {
-		res *ProbeResult
-		err error
+		result *ProbeResult
+		err    error
 	}
 	done := make(chan outcome, 1)
 	go func() {
 		conn := factory()
-		// Keep the trial pool tiny; it only lives for this probe.
 		cfg.MaxOpenConns, cfg.MaxIdleConns = 1, 1
 		if err := conn.Connect(cfg); err != nil {
-			done <- outcome{err: err}
+			_ = conn.Disconnect()
+			done <- outcome{err: errors.New("database connection could not be established")}
 			return
 		}
 		defer conn.Disconnect()
 		if err := conn.Ping(ctx); err != nil {
-			done <- outcome{err: err}
+			done <- outcome{err: errors.New("database did not respond to the connection test")}
 			return
 		}
 		tables, err := conn.GetTableNames(ctx)
 		if err != nil {
-			done <- outcome{err: fmt.Errorf("connected, but listing tables failed: %w", err)}
+			done <- outcome{err: errors.New("connected, but listing tables failed")}
 			return
 		}
-		done <- outcome{res: &ProbeResult{Tables: tables}}
+		done <- outcome{result: &ProbeResult{Tables: tables}}
 	}()
-
-	// Driver Connect calls are not context-aware, so bound them here. A
-	// connect that outlives the deadline finishes and cleans up on its own.
 	select {
-	case o := <-done:
-		return o.res, o.err
+	case result := <-done:
+		return result.result, result.err
 	case <-ctx.Done():
-		return nil, fmt.Errorf("timed out waiting for the database to respond")
+		return nil, errors.New("timed out waiting for the database to respond")
 	}
 }
 
-// DiscoverDatabases connects temporarily with a one-connection pool, asks a
-// supported connector for databases visible to that login, and always closes
-// the connection. It never registers or persists the temporary connection.
+// DiscoverDatabases uses a temporary one-connection pool and closes it after
+// listing databases visible to the configured login.
 func (r *Registry) DiscoverDatabases(ctx context.Context, cfg ConnectionConfig) ([]DatabaseInfo, error) {
 	r.mu.RLock()
 	factory, ok := r.factories[cfg.Driver]
@@ -201,18 +348,18 @@ func (r *Registry) DiscoverDatabases(ctx context.Context, cfg ConnectionConfig) 
 	}
 	cfg.MaxOpenConns, cfg.MaxIdleConns = 1, 1
 	if err := conn.Connect(cfg); err != nil {
-		return nil, err
+		_ = conn.Disconnect()
+		return nil, errors.New("database connection could not be established")
 	}
 	defer conn.Disconnect()
 	return discoverer.DiscoverDatabases(ctx)
 }
 
-// Rename moves an active connection under a new service name without
-// reconnecting it. The live database handle remains the same.
+// Rename moves an active connector without reconnecting it.
 func (r *Registry) Rename(oldName, newName string) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	conn, ok := r.active[oldName]
+	entry, ok := r.active[oldName]
 	if !ok {
 		return false, nil
 	}
@@ -220,6 +367,6 @@ func (r *Registry) Rename(oldName, newName string) (bool, error) {
 		return false, fmt.Errorf("service %q is already active", newName)
 	}
 	delete(r.active, oldName)
-	r.active[newName] = conn
+	r.active[newName] = entry
 	return true, nil
 }

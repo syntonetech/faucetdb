@@ -4,13 +4,14 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -18,16 +19,16 @@ import (
 	"github.com/faucetdb/faucet/internal/config"
 	"github.com/faucetdb/faucet/internal/connector"
 	"github.com/faucetdb/faucet/internal/model"
-	"github.com/faucetdb/faucet/internal/rbac"
 	"github.com/faucetdb/faucet/internal/service"
 )
 
 // SystemHandler manages Faucet's own configuration: services, roles, admins,
 // and API keys.
 type SystemHandler struct {
-	store    *config.Store
-	authSvc  *service.AuthService
-	registry *connector.Registry
+	store           *config.Store
+	authSvc         *service.AuthService
+	registry        *connector.Registry
+	serviceConfigMu sync.Mutex
 
 	// Version is the running Faucet version, reported by Info and MCPInfo.
 	Version   string
@@ -245,7 +246,11 @@ func (h *SystemHandler) ListServices(w http.ResponseWriter, r *http.Request) {
 
 	resources := make([]map[string]interface{}, 0, len(services))
 	for i := range services {
-		resources = append(resources, serviceToMap(&services[i]))
+		item := serviceToMap(&services[i])
+		connected := h.registry.IsConnected(services[i].Name)
+		item["connected"] = connected
+		item["runtime_config_applied"] = connected
+		resources = append(resources, item)
 	}
 
 	writeJSON(w, http.StatusOK, model.ListResponse{
@@ -259,11 +264,34 @@ func (h *SystemHandler) ListServices(w http.ResponseWriter, r *http.Request) {
 // CreateService registers a new database service.
 // POST /api/v1/system/service
 func (h *SystemHandler) CreateService(w http.ResponseWriter, r *http.Request) {
-	var svc model.ServiceConfig
-	if err := readJSON(r, &svc); err != nil {
+	h.serviceConfigMu.Lock()
+	defer h.serviceConfigMu.Unlock()
+	var request struct {
+		model.ServiceConfig
+		Pool     json.RawMessage `json:"pool"`
+		Timeouts json.RawMessage `json:"timeouts"`
+	}
+	if err := readJSON(r, &request); err != nil {
 		writeError(w, http.StatusBadRequest, "Invalid request body: "+err.Error())
 		return
 	}
+	svc := request.ServiceConfig
+	svc.Pool = model.DefaultPoolConfig()
+	svc.Timeouts = model.DefaultTimeoutConfig(svc.Driver)
+	var err error
+	if svc.Pool, err = parsePoolConfig(request.Pool, svc.Pool); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if svc.Timeouts, err = parseTimeoutConfig(request.Timeouts, svc.Timeouts); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := model.ValidateResourceConfig(svc.Driver, svc.Pool, svc.Timeouts); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	svc.PoolConfigVersion = 1
 
 	if svc.Name == "" {
 		writeError(w, http.StatusBadRequest, "Service name is required")
@@ -307,27 +335,21 @@ func (h *SystemHandler) CreateService(w http.ResponseWriter, r *http.Request) {
 	// URL-encoded for URL-style DSNs (postgres://, sqlserver://).
 	svc.DSN = connector.SanitizeDSN(svc.Driver, svc.DSN)
 
-	if err := h.store.CreateService(r.Context(), &svc); err != nil {
+	cfg := connector.ConfigFromService(&svc)
+	candidate, connectErr := h.registry.Prepare(cfg)
+	if err := h.registry.CommitServiceConfig("", svc.Name, cfg, candidate, true, func() error {
+		return h.store.CreateService(r.Context(), &svc)
+	}); err != nil {
 		writeError(w, http.StatusInternalServerError, "Failed to create service: "+err.Error())
 		return
 	}
-
-	// Connect the service in the live connector registry so it's immediately usable.
-	cfg := connector.ConnectionConfig{
-		Driver:          svc.Driver,
-		DSN:             svc.DSN,
-		PrivateKeyPath:  svc.PrivateKeyPath,
-		SchemaName:      svc.Schema,
-		MaxOpenConns:    svc.Pool.MaxOpenConns,
-		MaxIdleConns:    svc.Pool.MaxIdleConns,
-		ConnMaxLifetime: svc.Pool.ConnMaxLifetime,
-		ConnMaxIdleTime: svc.Pool.ConnMaxIdleTime,
-	}
 	resp := serviceToMap(&svc)
-	if err := h.registry.Connect(svc.Name, cfg); err != nil {
+	if connectErr != nil {
 		// Service is persisted but connection failed — report it but don't fail the create.
-		resp["connection_warning"] = "Service saved but connection failed: " + err.Error()
+		resp["connection_warning"] = "Service saved but connection failed. Check the connection settings and try again."
 	}
+	resp["connected"] = h.registry.IsConnected(svc.Name)
+	resp["runtime_config_applied"] = resp["connected"]
 
 	writeJSON(w, http.StatusCreated, resp)
 }
@@ -347,171 +369,20 @@ func (h *SystemHandler) GetService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, serviceToMap(svc))
+	result := serviceToMap(svc)
+	connected := h.registry.IsConnected(svc.Name)
+	result["connected"] = connected
+	result["runtime_config_applied"] = connected
+	writeJSON(w, http.StatusOK, result)
 }
 
 // UpdateService modifies an existing service configuration.
 // PUT /api/v1/system/service/{serviceName}
-func (h *SystemHandler) UpdateService(w http.ResponseWriter, r *http.Request) {
-	name := chi.URLParam(r, "serviceName")
-
-	existing, err := h.store.GetServiceByName(r.Context(), name)
-	if err != nil {
-		if errors.Is(err, config.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "Service not found: "+name)
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "Failed to get service: "+err.Error())
-		return
-	}
-
-	var request struct {
-		model.ServiceConfig
-		ConfirmNamePatternImpact bool `json:"confirm_name_pattern_impact"`
-	}
-	present, err := readJSONFields(r, &request)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "Invalid request body: "+err.Error())
-		return
-	}
-	updates := request.ServiceConfig
-	oldName := existing.Name
-	newName := oldName
-	if present["name"] {
-		newName = updates.Name
-		if err := validateServiceAPIName(newName); err != nil {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		if newName != oldName {
-			if exists, err := h.store.ServiceNameExists(r.Context(), newName, existing.ID); err != nil {
-				writeError(w, http.StatusInternalServerError, "Could not check API name")
-				return
-			} else if exists {
-				writeError(w, http.StatusConflict, "A service with this API name already exists")
-				return
-			}
-		}
-	}
-
-	var renameReview map[string]interface{}
-	var renameSucceeded bool
-	if newName != oldName {
-		renameReview, err = inspectServiceRename(r.Context(), h.store, oldName, newName)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "Could not inspect role rules")
-			return
-		}
-		impacts, _ := renameReview["wildcard_changes"].([]renameRuleImpact)
-		if len(impacts) > 0 && !request.ConfirmNamePatternImpact {
-			writeJSON(w, http.StatusConflict, map[string]interface{}{"error": "API name change affects service-pattern permissions; review and explicitly confirm the displayed changes", "rename_preview": renameReview})
-			return
-		}
-		principal := rbac.PrincipalFromContext(r.Context())
-		adminID := int64(0)
-		if principal != nil {
-			adminID = principal.AdminID
-		}
-		roleCount := 0
-		ruleCount := 0
-		if affected, ok := renameReview["affected_roles"].(map[string]interface{}); ok {
-			roleCount, _ = affected["count"].(int)
-		}
-		if count, ok := renameReview["exact_rule_count"].(int); ok {
-			ruleCount = count
-		}
-		defer func() {
-			outcome := "failed"
-			if renameSucceeded {
-				outcome = "succeeded"
-			}
-			slog.Default().Info("admin service API name change", "admin_id", adminID, "service_id", existing.ID, "old_api_name", oldName, "new_api_name", newName, "affected_role_count", roleCount, "exact_rule_count", ruleCount, "result", outcome)
-		}()
-	}
-
-	// Apply non-zero updates to the existing service.
-	if updates.Label != "" {
-		existing.Label = updates.Label
-	}
-	if updates.Driver != "" {
-		existing.Driver = updates.Driver
-	}
-	if updates.DSN == "" && updates.Connection != nil {
-		updates.Driver = existing.Driver
-		if err := resolveDSN(&updates, existing.DSN); err != nil {
-			writeError(w, http.StatusBadRequest, "Invalid connection details: "+err.Error())
-			return
-		}
-	}
-	if updates.DSN != "" {
-		existing.DSN = connector.SanitizeDSN(existing.Driver, updates.DSN)
-	}
-	// schema and private_key_path can be cleared by sending them empty
-	// (e.g. switching Snowflake from key-pair to password auth).
-	if updates.PrivateKeyPath != "" || present["private_key_path"] {
-		existing.PrivateKeyPath = updates.PrivateKeyPath
-	}
-	if updates.Schema != "" || present["schema"] {
-		existing.Schema = updates.Schema
-	}
-	existing.Name = newName
-	if present["read_only"] {
-		existing.ReadOnly = updates.ReadOnly
-	}
-	if present["raw_sql_allowed"] {
-		existing.RawSQL = updates.RawSQL
-	}
-	if present["is_active"] {
-		existing.IsActive = updates.IsActive
-	}
-
-	if newName != oldName {
-		moved, moveErr := h.registry.Rename(oldName, newName)
-		if moveErr != nil {
-			writeError(w, http.StatusConflict, "The new API name is already active")
-			return
-		}
-		if err := h.store.UpdateServiceAndRename(r.Context(), existing, oldName); err != nil {
-			if moved {
-				_, _ = h.registry.Rename(newName, oldName)
-			}
-			writeError(w, http.StatusConflict, "Could not save API name change; no service or role rules were changed")
-			return
-		}
-		renameSucceeded = true
-	} else if err := h.store.UpdateService(r.Context(), existing); err != nil {
-		writeError(w, http.StatusInternalServerError, "Failed to update service: "+err.Error())
-		return
-	}
-
-	resp := serviceToMap(existing)
-
-	// Reconnect the service in the registry with updated config.
-	if existing.IsActive {
-		cfg := connector.ConnectionConfig{
-			Driver:          existing.Driver,
-			DSN:             existing.DSN,
-			PrivateKeyPath:  existing.PrivateKeyPath,
-			SchemaName:      existing.Schema,
-			MaxOpenConns:    existing.Pool.MaxOpenConns,
-			MaxIdleConns:    existing.Pool.MaxIdleConns,
-			ConnMaxLifetime: existing.Pool.ConnMaxLifetime,
-			ConnMaxIdleTime: existing.Pool.ConnMaxIdleTime,
-		}
-		if err := h.registry.Connect(existing.Name, cfg); err != nil {
-			resp["connection_warning"] = "Service updated but reconnection failed: " + err.Error()
-		}
-	} else {
-		// Service deactivated — disconnect from registry.
-		_ = h.registry.Disconnect(existing.Name)
-	}
-
-	writeJSON(w, http.StatusOK, resp)
-}
-
 // DeleteService removes a service and disconnects it.
 // DELETE /api/v1/system/service/{serviceName}
 func (h *SystemHandler) DeleteService(w http.ResponseWriter, r *http.Request) {
+	h.serviceConfigMu.Lock()
+	defer h.serviceConfigMu.Unlock()
 	name := chi.URLParam(r, "serviceName")
 
 	svc, err := h.store.GetServiceByName(r.Context(), name)
@@ -524,13 +395,12 @@ func (h *SystemHandler) DeleteService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.store.DeleteService(r.Context(), svc.ID); err != nil {
+	if err := h.registry.CommitServiceConfig(name, name, connector.ConfigFromService(svc), nil, false, func() error {
+		return h.store.DeleteService(r.Context(), svc.ID)
+	}); err != nil {
 		writeError(w, http.StatusInternalServerError, "Failed to delete service: "+err.Error())
 		return
 	}
-
-	// Disconnect from the live registry.
-	_ = h.registry.Disconnect(name)
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"success": true,
@@ -566,12 +436,17 @@ const probeTimeout = 15 * time.Second
 // existing service and no password is given, the stored password is used.
 // POST /api/v1/system/connection/test
 func (h *SystemHandler) ProbeConnection(w http.ResponseWriter, r *http.Request) {
-	var svc model.ServiceConfig
-	present, err := readJSONFields(r, &svc)
+	var request struct {
+		model.ServiceConfig
+		Pool     json.RawMessage `json:"pool"`
+		Timeouts json.RawMessage `json:"timeouts"`
+	}
+	present, err := readJSONFields(r, &request)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "Invalid request body: "+err.Error())
 		return
 	}
+	svc := request.ServiceConfig
 	if svc.Driver == "" {
 		writeError(w, http.StatusBadRequest, "Driver is required")
 		return
@@ -580,9 +455,18 @@ func (h *SystemHandler) ProbeConnection(w http.ResponseWriter, r *http.Request) 
 	// Testing an edit: reuse what the admin didn't re-enter. resolveDSN only
 	// reuses the stored password when host, port and user are unchanged.
 	existingDSN := ""
+	svc.Pool = model.DefaultPoolConfig()
+	svc.Timeouts = model.DefaultTimeoutConfig(svc.Driver)
+	svc.PoolConfigVersion = 1
+	var existingPool *model.PoolConfig
 	if svc.Name != "" {
 		if existing, err := h.store.GetServiceByName(r.Context(), svc.Name); err == nil && existing.Driver == svc.Driver {
 			existingDSN = existing.DSN
+			svc.Pool = existing.Pool
+			svc.Timeouts = existing.Timeouts
+			svc.PoolConfigVersion = existing.PoolConfigVersion
+			poolCopy := existing.Pool
+			existingPool = &poolCopy
 			if svc.DSN == "" && svc.Connection == nil {
 				svc.DSN = existing.DSN
 			}
@@ -591,6 +475,23 @@ func (h *SystemHandler) ProbeConnection(w http.ResponseWriter, r *http.Request) 
 				svc.PrivateKeyPath = existing.PrivateKeyPath
 			}
 		}
+	}
+	if svc.Pool, err = parsePoolConfig(request.Pool, svc.Pool); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if svc.Timeouts, err = parseTimeoutConfig(request.Timeouts, svc.Timeouts); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	legacyPoolUnchanged := existingPool != nil && svc.PoolConfigVersion == 0 && svc.Pool == *existingPool
+	validationPool := svc.Pool
+	if legacyPoolUnchanged {
+		validationPool = model.DefaultPoolConfig()
+	}
+	if err := model.ValidateResourceConfig(svc.Driver, validationPool, svc.Timeouts); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 	if err := resolveDSN(&svc, existingDSN); err != nil {
 		writeError(w, http.StatusBadRequest, "Invalid connection details: "+err.Error())
@@ -610,12 +511,8 @@ func (h *SystemHandler) ProbeConnection(w http.ResponseWriter, r *http.Request) 
 	ctx, cancel := context.WithTimeout(r.Context(), probeTimeout)
 	defer cancel()
 	start := time.Now()
-	res, err := h.registry.Probe(ctx, connector.ConnectionConfig{
-		Driver:         svc.Driver,
-		DSN:            connector.SanitizeDSN(svc.Driver, svc.DSN),
-		PrivateKeyPath: svc.PrivateKeyPath,
-		SchemaName:     svc.Schema,
-	})
+	svc.DSN = connector.SanitizeDSN(svc.Driver, svc.DSN)
+	res, err := h.registry.Probe(ctx, connector.ConfigFromService(&svc))
 	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, "Could not connect: "+err.Error())
 		return
@@ -675,7 +572,7 @@ func (h *SystemHandler) version() string {
 func (h *SystemHandler) TestConnection(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "serviceName")
 
-	conn, err := h.registry.Get(name)
+	conn, runtimeConfig, release, err := h.registry.Acquire(name)
 	if err != nil {
 		// Not in registry — check if it exists in the store to give a better error.
 		svc, storeErr := h.store.GetServiceByName(r.Context(), name)
@@ -686,16 +583,7 @@ func (h *SystemHandler) TestConnection(w http.ResponseWriter, r *http.Request) {
 		// Service exists in store but not in registry — try to reconnect it now.
 		// A paused service is only probed, so testing it doesn't bring its API
 		// back online.
-		cfg := connector.ConnectionConfig{
-			Driver:          svc.Driver,
-			DSN:             svc.DSN,
-			PrivateKeyPath:  svc.PrivateKeyPath,
-			SchemaName:      svc.Schema,
-			MaxOpenConns:    svc.Pool.MaxOpenConns,
-			MaxIdleConns:    svc.Pool.MaxIdleConns,
-			ConnMaxLifetime: svc.Pool.ConnMaxLifetime,
-			ConnMaxIdleTime: svc.Pool.ConnMaxIdleTime,
-		}
+		cfg := connector.ConfigFromService(svc)
 		if !svc.IsActive {
 			ctx, cancel := context.WithTimeout(r.Context(), probeTimeout)
 			defer cancel()
@@ -713,11 +601,22 @@ func (h *SystemHandler) TestConnection(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusServiceUnavailable, "Connection failed: "+connErr.Error())
 			return
 		}
-		conn, _ = h.registry.Get(name)
+		conn, runtimeConfig, release, err = h.registry.Acquire(name)
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, "Connection failed")
+			return
+		}
 	}
+	defer release()
 
-	if err := conn.Ping(r.Context()); err != nil {
-		writeError(w, http.StatusServiceUnavailable, "Ping failed: "+err.Error())
+	timeout := runtimeConfig.ConnectTimeout
+	if timeout <= 0 || timeout > probeTimeout {
+		timeout = probeTimeout
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+	if err := conn.Ping(ctx); err != nil {
+		writeError(w, http.StatusServiceUnavailable, "Ping failed")
 		return
 	}
 
@@ -1212,17 +1111,21 @@ func (h *SystemHandler) MCPInfo(w http.ResponseWriter, r *http.Request) {
 
 func serviceToMap(svc *model.ServiceConfig) map[string]interface{} {
 	m := map[string]interface{}{
-		"id":              svc.ID,
-		"name":            svc.Name,
-		"label":           svc.Label,
-		"driver":          svc.Driver,
-		"schema":          svc.Schema,
-		"read_only":       svc.ReadOnly,
-		"raw_sql_allowed": svc.RawSQL,
-		"is_active":       svc.IsActive,
-		"schema_lock":     svc.SchemaLock,
-		"created_at":      svc.CreatedAt,
-		"updated_at":      svc.UpdatedAt,
+		"id":                  svc.ID,
+		"name":                svc.Name,
+		"label":               svc.Label,
+		"driver":              svc.Driver,
+		"schema":              svc.Schema,
+		"read_only":           svc.ReadOnly,
+		"raw_sql_allowed":     svc.RawSQL,
+		"is_active":           svc.IsActive,
+		"schema_lock":         svc.SchemaLock,
+		"pool_config_version": svc.PoolConfigVersion,
+		"created_at":          svc.CreatedAt,
+		"updated_at":          svc.UpdatedAt,
+	}
+	for key, value := range resourceConfigOutput(svc.Pool, svc.Timeouts, svc.PoolConfigVersion) {
+		m[key] = value
 	}
 	if svc.PrivateKeyPath != "" {
 		m["private_key_path"] = svc.PrivateKeyPath

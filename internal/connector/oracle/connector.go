@@ -5,11 +5,13 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jmoiron/sqlx"
 	_ "github.com/sijms/go-ora/v2"
 
 	"github.com/faucetdb/faucet/internal/connector"
+	"github.com/faucetdb/faucet/internal/model"
 )
 
 // OracleConnector implements connector.Connector for Oracle databases.
@@ -27,22 +29,14 @@ func New() connector.Connector {
 // configuration. It configures connection pool settings and stores the schema
 // name for introspection queries.
 func (c *OracleConnector) Connect(cfg connector.ConnectionConfig) error {
-	db, err := sqlx.Connect("oracle", cfg.DSN)
+	db, err := sqlx.Open("oracle", cfg.DSN)
 	if err != nil {
 		return fmt.Errorf("oracle connect: %w", err)
 	}
-
-	if cfg.MaxOpenConns > 0 {
-		db.SetMaxOpenConns(cfg.MaxOpenConns)
-	}
-	if cfg.MaxIdleConns > 0 {
-		db.SetMaxIdleConns(cfg.MaxIdleConns)
-	}
-	if cfg.ConnMaxLifetime > 0 {
-		db.SetConnMaxLifetime(cfg.ConnMaxLifetime)
-	}
-	if cfg.ConnMaxIdleTime > 0 {
-		db.SetConnMaxIdleTime(cfg.ConnMaxIdleTime)
+	connector.ApplyPoolConfig(db, connector.PoolFromConnectionConfig(cfg))
+	if err := connector.PingWithConnectTimeout(db, cfg.ConnectTimeout); err != nil {
+		_ = db.Close()
+		return fmt.Errorf("oracle connect: %w", err)
 	}
 
 	if cfg.SchemaName != "" {
@@ -52,13 +46,22 @@ func (c *OracleConnector) Connect(cfg connector.ConnectionConfig) error {
 	// If no schema name provided, query the current user (Oracle's default schema)
 	if c.schemaName == "" {
 		var user string
-		if err := db.Get(&user, "SELECT USER FROM DUAL"); err == nil && user != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := db.GetContext(ctx, &user, "SELECT USER FROM DUAL"); err == nil && user != "" {
 			c.schemaName = strings.ToUpper(user)
 		}
 	}
 
 	c.db = db
 	return nil
+}
+
+// ConfigurePool updates the existing Oracle pool without replacing it.
+func (c *OracleConnector) ConfigurePool(pool model.PoolConfig) {
+	if c.db != nil {
+		connector.ApplyPoolConfig(c.db, pool)
+	}
 }
 
 // BeginTx starts a new database transaction with the given options.

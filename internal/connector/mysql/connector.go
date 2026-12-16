@@ -5,11 +5,13 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"time"
 
+	mysqlDriver "github.com/go-sql-driver/mysql"
 	"github.com/jmoiron/sqlx"
-	_ "github.com/go-sql-driver/mysql"
 
 	"github.com/faucetdb/faucet/internal/connector"
+	"github.com/faucetdb/faucet/internal/model"
 )
 
 // MySQLConnector implements connector.Connector for MySQL databases.
@@ -27,22 +29,22 @@ func New() connector.Connector {
 // configuration. It configures connection pool settings and stores the schema
 // name for introspection queries.
 func (c *MySQLConnector) Connect(cfg connector.ConnectionConfig) error {
-	db, err := sqlx.Connect("mysql", cfg.DSN)
+	dsnConfig, err := mysqlDriver.ParseDSN(cfg.DSN)
 	if err != nil {
 		return fmt.Errorf("mysql connect: %w", err)
 	}
-
-	if cfg.MaxOpenConns > 0 {
-		db.SetMaxOpenConns(cfg.MaxOpenConns)
+	if cfg.ConnectTimeout > 0 {
+		dsnConfig.Timeout = cfg.ConnectTimeout
 	}
-	if cfg.MaxIdleConns > 0 {
-		db.SetMaxIdleConns(cfg.MaxIdleConns)
+	driverConnector, err := mysqlDriver.NewConnector(dsnConfig)
+	if err != nil {
+		return fmt.Errorf("mysql connect: %w", err)
 	}
-	if cfg.ConnMaxLifetime > 0 {
-		db.SetConnMaxLifetime(cfg.ConnMaxLifetime)
-	}
-	if cfg.ConnMaxIdleTime > 0 {
-		db.SetConnMaxIdleTime(cfg.ConnMaxIdleTime)
+	db := sqlx.NewDb(sql.OpenDB(driverConnector), "mysql")
+	connector.ApplyPoolConfig(db, connector.PoolFromConnectionConfig(cfg))
+	if err := connector.PingWithConnectTimeout(db, cfg.ConnectTimeout); err != nil {
+		_ = db.Close()
+		return fmt.Errorf("mysql connect: %w", err)
 	}
 
 	if cfg.SchemaName != "" {
@@ -52,13 +54,22 @@ func (c *MySQLConnector) Connect(cfg connector.ConnectionConfig) error {
 	// If no schema name provided, query the current database name
 	if c.schemaName == "" {
 		var dbName string
-		if err := db.Get(&dbName, "SELECT DATABASE()"); err == nil && dbName != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		if err := db.GetContext(ctx, &dbName, "SELECT DATABASE()"); err == nil && dbName != "" {
 			c.schemaName = dbName
 		}
 	}
 
 	c.db = db
 	return nil
+}
+
+// ConfigurePool updates the existing MySQL pool without replacing it.
+func (c *MySQLConnector) ConfigurePool(pool model.PoolConfig) {
+	if c.db != nil {
+		connector.ApplyPoolConfig(c.db, pool)
+	}
 }
 
 // BeginTx starts a new database transaction with the given options.

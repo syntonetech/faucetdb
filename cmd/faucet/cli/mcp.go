@@ -71,16 +71,7 @@ func runMCP(transport string, port int) error {
 		if !svc.IsActive {
 			continue
 		}
-		cfg := connector.ConnectionConfig{
-			Driver:          svc.Driver,
-			DSN:             svc.DSN,
-			PrivateKeyPath:  svc.PrivateKeyPath,
-			SchemaName:      svc.Schema,
-			MaxOpenConns:    svc.Pool.MaxOpenConns,
-			MaxIdleConns:    svc.Pool.MaxIdleConns,
-			ConnMaxLifetime: svc.Pool.ConnMaxLifetime,
-			ConnMaxIdleTime: svc.Pool.ConnMaxIdleTime,
-		}
+		cfg := connector.ConfigFromService(&svc)
 		if err := registry.Connect(svc.Name, cfg); err != nil {
 			logger.Error("failed to connect service", "service", svc.Name, "error", err)
 		} else {

@@ -26,7 +26,7 @@ func NewProcHandler(registry *connector.Registry) *ProcHandler {
 // GET /api/v1/{serviceName}/_proc
 func (h *ProcHandler) ListProcedures(w http.ResponseWriter, r *http.Request) {
 	serviceName := chi.URLParam(r, "serviceName")
-	conn, err := h.registry.Get(serviceName)
+	conn, err := h.registry.GetContext(r.Context(), serviceName)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "Service not found: "+serviceName)
 		return
@@ -66,7 +66,7 @@ func (h *ProcHandler) CallProcedure(w http.ResponseWriter, r *http.Request) {
 	serviceName := chi.URLParam(r, "serviceName")
 	procName := chi.URLParam(r, "procName")
 
-	conn, err := h.registry.Get(serviceName)
+	conn, err := h.registry.GetContext(r.Context(), serviceName)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "Service not found: "+serviceName)
 		return

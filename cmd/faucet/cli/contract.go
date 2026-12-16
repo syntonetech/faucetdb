@@ -56,16 +56,7 @@ func runDBLock(serviceName, tableName string) error {
 	registry := newRegistry()
 	defer registry.CloseAll()
 
-	cfg := connector.ConnectionConfig{
-		Driver:          svc.Driver,
-		DSN:             svc.DSN,
-		PrivateKeyPath:  svc.PrivateKeyPath,
-		SchemaName:      svc.Schema,
-		MaxOpenConns:    svc.Pool.MaxOpenConns,
-		MaxIdleConns:    svc.Pool.MaxIdleConns,
-		ConnMaxLifetime: svc.Pool.ConnMaxLifetime,
-		ConnMaxIdleTime: svc.Pool.ConnMaxIdleTime,
-	}
+	cfg := connector.ConfigFromService(svc)
 
 	if err := registry.Connect(serviceName, cfg); err != nil {
 		return fmt.Errorf("connect: %w", err)
@@ -189,16 +180,7 @@ func runDBDiff(serviceName, tableName string, jsonOutput bool) error {
 	registry := newRegistry()
 	defer registry.CloseAll()
 
-	cfg := connector.ConnectionConfig{
-		Driver:          svc.Driver,
-		DSN:             svc.DSN,
-		PrivateKeyPath:  svc.PrivateKeyPath,
-		SchemaName:      svc.Schema,
-		MaxOpenConns:    svc.Pool.MaxOpenConns,
-		MaxIdleConns:    svc.Pool.MaxIdleConns,
-		ConnMaxLifetime: svc.Pool.ConnMaxLifetime,
-		ConnMaxIdleTime: svc.Pool.ConnMaxIdleTime,
-	}
+	cfg := connector.ConfigFromService(svc)
 
 	if err := registry.Connect(serviceName, cfg); err != nil {
 		return fmt.Errorf("connect: %w", err)
@@ -333,16 +315,7 @@ func runDBPromote(serviceName, tableName string, all bool) error {
 	registry := newRegistry()
 	defer registry.CloseAll()
 
-	cfg := connector.ConnectionConfig{
-		Driver:          svc.Driver,
-		DSN:             svc.DSN,
-		PrivateKeyPath:  svc.PrivateKeyPath,
-		SchemaName:      svc.Schema,
-		MaxOpenConns:    svc.Pool.MaxOpenConns,
-		MaxIdleConns:    svc.Pool.MaxIdleConns,
-		ConnMaxLifetime: svc.Pool.ConnMaxLifetime,
-		ConnMaxIdleTime: svc.Pool.ConnMaxIdleTime,
-	}
+	cfg := connector.ConfigFromService(svc)
 
 	if err := registry.Connect(serviceName, cfg); err != nil {
 		return fmt.Errorf("connect: %w", err)

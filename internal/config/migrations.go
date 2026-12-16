@@ -94,6 +94,19 @@ func (s *Store) migrate() error {
 
 		// v5: Schema lock mode per service (none, auto, strict).
 		`ALTER TABLE services ADD COLUMN schema_lock TEXT NOT NULL DEFAULT 'none'`,
+
+		// v6: Per-service connection and query resource limits. Existing rows
+		// receive the documented 10s / 30s / 120s defaults; the Raw SQL cap
+		// therefore changes from the historical hard-coded 300s to 120s.
+		`ALTER TABLE services ADD COLUMN connect_timeout_ms INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE services ADD COLUMN default_query_timeout_ms INTEGER NOT NULL DEFAULT 30000`,
+		`ALTER TABLE services ADD COLUMN max_query_timeout_ms INTEGER NOT NULL DEFAULT 120000`,
+		`UPDATE services SET connect_timeout_ms = 10000 WHERE driver IN ('mssql', 'postgres', 'mysql') AND connect_timeout_ms = 0`,
+
+		// v7 marks services whose pool zero values use explicit .6.4 semantics.
+		// Existing rows retain the behavior of pre-.6.4 connector setup until an
+		// administrator edits pool settings or restores recommended defaults.
+		`ALTER TABLE services ADD COLUMN pool_config_version INTEGER NOT NULL DEFAULT 0`,
 	}
 
 	for _, m := range migrations {

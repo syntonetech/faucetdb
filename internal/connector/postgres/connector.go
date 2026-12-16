@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"strings"
 
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/jmoiron/sqlx"
 
 	"github.com/faucetdb/faucet/internal/connector"
+	"github.com/faucetdb/faucet/internal/model"
 )
 
 // PostgresConnector implements connector.Connector for PostgreSQL databases.
@@ -27,22 +29,20 @@ func New() connector.Connector {
 // provided configuration. It configures connection pool settings and stores
 // the schema name for introspection queries.
 func (c *PostgresConnector) Connect(cfg connector.ConnectionConfig) error {
-	db, err := sqlx.Connect("pgx", cfg.DSN)
+	pgxConfig, err := pgx.ParseConfig(cfg.DSN)
 	if err != nil {
 		return fmt.Errorf("postgres connect: %w", err)
 	}
-
-	if cfg.MaxOpenConns > 0 {
-		db.SetMaxOpenConns(cfg.MaxOpenConns)
+	if cfg.ConnectTimeout > 0 {
+		// pgx applies ConnectTimeout across DNS, dial, TLS and startup/auth
+		// negotiation for every fallback host, while preserving all DSN fields.
+		pgxConfig.ConnectTimeout = cfg.ConnectTimeout
 	}
-	if cfg.MaxIdleConns > 0 {
-		db.SetMaxIdleConns(cfg.MaxIdleConns)
-	}
-	if cfg.ConnMaxLifetime > 0 {
-		db.SetConnMaxLifetime(cfg.ConnMaxLifetime)
-	}
-	if cfg.ConnMaxIdleTime > 0 {
-		db.SetConnMaxIdleTime(cfg.ConnMaxIdleTime)
+	db := sqlx.NewDb(sql.OpenDB(stdlib.GetConnector(*pgxConfig)), "pgx")
+	connector.ApplyPoolConfig(db, connector.PoolFromConnectionConfig(cfg))
+	if err := connector.PingWithConnectTimeout(db, cfg.ConnectTimeout); err != nil {
+		_ = db.Close()
+		return fmt.Errorf("postgres connect: %w", err)
 	}
 
 	if cfg.SchemaName != "" {
@@ -51,6 +51,13 @@ func (c *PostgresConnector) Connect(cfg connector.ConnectionConfig) error {
 
 	c.db = db
 	return nil
+}
+
+// ConfigurePool updates the existing PostgreSQL pool without replacing it.
+func (c *PostgresConnector) ConfigurePool(pool model.PoolConfig) {
+	if c.db != nil {
+		connector.ApplyPoolConfig(c.db, pool)
+	}
 }
 
 // BeginTx starts a new database transaction with the given options.

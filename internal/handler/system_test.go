@@ -277,7 +277,7 @@ func TestGetService_NotFound(t *testing.T) {
 
 func TestServiceRenameRequiresPatternReviewAndPreservesExactAuthorization(t *testing.T) {
 	env := newTestEnv(t)
-	create := env.do(t, "POST", "/api/v1/system/service", toJSON(t, model.ServiceConfig{Name: "master", Driver: "sqlite", DSN: ":memory:", IsActive: true}))
+	create := env.do(t, "POST", "/api/v1/system/service", toJSON(t, model.ServiceConfig{Name: "master", Driver: "sqlite", DSN: ":memory:", IsActive: true, Pool: model.DefaultPoolConfig(), Timeouts: model.DefaultTimeoutConfig("sqlite")}))
 	assertStatus(t, create, http.StatusCreated)
 	role := &model.Role{Name: "rename-reader", IsActive: true}
 	if err := env.store.CreateRole(t.Context(), role); err != nil {
@@ -355,7 +355,7 @@ func TestServiceRenameRequiresPatternReviewAndPreservesExactAuthorization(t *tes
 func TestServiceRenameRejectsReservedAndExistingNames(t *testing.T) {
 	env := newTestEnv(t)
 	for _, name := range []string{"master", "other"} {
-		res := env.do(t, "POST", "/api/v1/system/service", toJSON(t, model.ServiceConfig{Name: name, Driver: "sqlite", DSN: ":memory:", IsActive: false}))
+		res := env.do(t, "POST", "/api/v1/system/service", toJSON(t, model.ServiceConfig{Name: name, Driver: "sqlite", DSN: ":memory:", IsActive: false, Pool: model.DefaultPoolConfig(), Timeouts: model.DefaultTimeoutConfig("sqlite")}))
 		assertStatus(t, res, http.StatusCreated)
 	}
 	reserved := env.do(t, "PUT", "/api/v1/system/service/master", toJSON(t, map[string]interface{}{"name": "system", "is_active": false}))
@@ -368,6 +368,7 @@ func TestServiceRenameOnlyChangesNameAndPreservesOmittedSettings(t *testing.T) {
 	env := newTestEnv(t)
 	created := env.do(t, "POST", "/api/v1/system/service", toJSON(t, model.ServiceConfig{
 		Name: "master", Driver: "sqlite", DSN: ":memory:", IsActive: true, ReadOnly: true, RawSQL: true,
+		Pool: model.DefaultPoolConfig(), Timeouts: model.DefaultTimeoutConfig("sqlite"),
 	}))
 	assertStatus(t, created, http.StatusCreated)
 	updated := env.do(t, "PUT", "/api/v1/system/service/master", toJSON(t, map[string]string{"name": "renamed"}))

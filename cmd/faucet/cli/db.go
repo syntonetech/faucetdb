@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -160,14 +161,16 @@ func runDBAdd(name, driver, dsn, label, schema, privateKeyPath string) error {
 	ctx := context.Background()
 
 	svc := &model.ServiceConfig{
-		Name:           name,
-		Label:          label,
-		Driver:         driver,
-		DSN:            dsn,
-		PrivateKeyPath: privateKeyPath,
-		Schema:         schema,
-		IsActive:       true,
-		Pool:           model.DefaultPoolConfig(),
+		Name:              name,
+		Label:             label,
+		Driver:            driver,
+		DSN:               dsn,
+		PrivateKeyPath:    privateKeyPath,
+		Schema:            schema,
+		IsActive:          true,
+		Pool:              model.DefaultPoolConfig(),
+		Timeouts:          model.DefaultTimeoutConfig(driver),
+		PoolConfigVersion: 1,
 	}
 
 	if err := store.CreateService(ctx, svc); err != nil {
@@ -321,16 +324,7 @@ func runDBTest(name string) error {
 	registry := newRegistry()
 	defer registry.CloseAll()
 
-	cfg := connector.ConnectionConfig{
-		Driver:          svc.Driver,
-		DSN:             svc.DSN,
-		PrivateKeyPath:  svc.PrivateKeyPath,
-		SchemaName:      svc.Schema,
-		MaxOpenConns:    svc.Pool.MaxOpenConns,
-		MaxIdleConns:    svc.Pool.MaxIdleConns,
-		ConnMaxLifetime: svc.Pool.ConnMaxLifetime,
-		ConnMaxIdleTime: svc.Pool.ConnMaxIdleTime,
-	}
+	cfg := connector.ConfigFromService(svc)
 
 	fmt.Printf("Testing connection %q (driver=%s)...\n", name, svc.Driver)
 
@@ -343,7 +337,13 @@ func runDBTest(name string) error {
 		return fmt.Errorf("get connector: %w", err)
 	}
 
-	if err := conn.Ping(ctx); err != nil {
+	timeout := cfg.ConnectTimeout
+	if timeout <= 0 || timeout > 15*time.Second {
+		timeout = 15 * time.Second
+	}
+	pingCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if err := conn.Ping(pingCtx); err != nil {
 		return fmt.Errorf("ping failed: %w", err)
 	}
 
@@ -388,16 +388,7 @@ func runDBSchema(name, tableName string) error {
 	registry := newRegistry()
 	defer registry.CloseAll()
 
-	cfg := connector.ConnectionConfig{
-		Driver:          svc.Driver,
-		DSN:             svc.DSN,
-		PrivateKeyPath:  svc.PrivateKeyPath,
-		SchemaName:      svc.Schema,
-		MaxOpenConns:    svc.Pool.MaxOpenConns,
-		MaxIdleConns:    svc.Pool.MaxIdleConns,
-		ConnMaxLifetime: svc.Pool.ConnMaxLifetime,
-		ConnMaxIdleTime: svc.Pool.ConnMaxIdleTime,
-	}
+	cfg := connector.ConfigFromService(svc)
 
 	if err := registry.Connect(name, cfg); err != nil {
 		return fmt.Errorf("connect: %w", err)

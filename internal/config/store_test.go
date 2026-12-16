@@ -524,12 +524,14 @@ func TestPoolConfigRoundTrip(t *testing.T) {
 	}
 
 	svc := &model.ServiceConfig{
-		Name:     "pooltest",
-		Driver:   "postgres",
-		DSN:      "postgres://localhost/test",
-		Schema:   "public",
-		IsActive: true,
-		Pool:     pool,
+		Name:              "pooltest",
+		Driver:            "postgres",
+		DSN:               "postgres://localhost/test",
+		Schema:            "public",
+		IsActive:          true,
+		Pool:              pool,
+		Timeouts:          model.TimeoutConfig{ConnectTimeout: 10 * time.Second, DefaultQueryTimeout: 45 * time.Second, MaxQueryTimeout: 90 * time.Second},
+		PoolConfigVersion: 1,
 	}
 	if err := s.CreateService(ctx, svc); err != nil {
 		t.Fatalf("CreateService: %v", err)
@@ -548,6 +550,22 @@ func TestPoolConfigRoundTrip(t *testing.T) {
 	}
 	if got.Pool.ConnMaxLifetime != 10*time.Minute {
 		t.Errorf("ConnMaxLifetime: got %v, want 10m", got.Pool.ConnMaxLifetime)
+	}
+	if got.Timeouts.ConnectTimeout != 10*time.Second || got.Timeouts.DefaultQueryTimeout != 45*time.Second || got.Timeouts.MaxQueryTimeout != 90*time.Second {
+		t.Errorf("timeout round trip mismatch: %+v", got.Timeouts)
+	}
+	if got.PoolConfigVersion != 1 {
+		t.Fatalf("pool config version = %d, want 1", got.PoolConfigVersion)
+	}
+	if err := s.migrate(); err != nil {
+		t.Fatalf("repeat migration: %v", err)
+	}
+	again, err := s.GetService(ctx, svc.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Pool != got.Pool || again.Timeouts != got.Timeouts {
+		t.Fatalf("repeated migration changed persisted resource config: pool=%+v timeout=%+v", again.Pool, again.Timeouts)
 	}
 }
 

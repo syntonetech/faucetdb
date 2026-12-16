@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"errors"
+	"net/url"
 	"strings"
 	"time"
 	"unicode"
@@ -10,6 +11,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
+	"github.com/faucetdb/faucet/internal/model"
 	"github.com/faucetdb/faucet/internal/rbac"
 	"github.com/faucetdb/faucet/internal/server/middleware"
 )
@@ -39,6 +41,8 @@ type operationAudit struct {
 	PartialAuthorization       bool
 	TruncationReason           string
 	AuthorizationEventRecorded bool
+	EffectiveTimeoutMs         int64
+	Termination                string
 }
 
 func (s *MCPServer) auditToolHandler(name string, handler server.ToolHandlerFunc) server.ToolHandlerFunc {
@@ -51,12 +55,54 @@ func (s *MCPServer) auditToolHandler(name string, handler server.ToolHandlerFunc
 		}
 		ctx = context.WithValue(ctx, auditContextKey{}, audit)
 		started := time.Now()
+		var cancel context.CancelFunc
+		var release func()
+		if audit.ServiceName != "" {
+			if leasedCtx, cfg, done, leaseErr := s.registry.AcquireContext(ctx, audit.ServiceName); leaseErr == nil {
+				ctx, release = leasedCtx, done
+				requested := time.Duration(0)
+				if name == "faucet_raw_sql" {
+					seconds := optionalInt(request, "timeout", 0)
+					if seconds > 0 {
+						maxSeconds := int(model.MaxQueryTimeout / time.Second)
+						if seconds > maxSeconds {
+							seconds = maxSeconds
+						}
+						requested = time.Duration(seconds) * time.Second
+					}
+				}
+				timeout := model.EffectiveQueryTimeout(cfg.Timeouts, requested)
+				if parentDeadline, ok := ctx.Deadline(); ok {
+					if remaining := time.Until(parentDeadline); remaining < timeout {
+						timeout = max(remaining, time.Duration(0))
+					}
+				}
+				audit.EffectiveTimeoutMs = timeout.Milliseconds()
+				ctx, cancel = context.WithTimeout(ctx, timeout)
+			}
+		}
 		result, err := handler(ctx, request)
+		ctxErr := ctx.Err()
+		if cancel != nil {
+			cancel()
+		}
+		if release != nil {
+			release()
+		}
 		outcome := "success"
 		if err != nil {
 			outcome = "handler_error"
 		} else if result != nil && result.IsError {
 			outcome = "tool_error"
+		}
+		if ctxErr == context.DeadlineExceeded {
+			audit.Termination = "timed_out"
+			outcome = "timed_out"
+			result, err = toolError("Database operation timed out.")
+		} else if ctxErr == context.Canceled && audit.EffectiveTimeoutMs > 0 {
+			audit.Termination = "cancelled"
+			outcome = "cancelled"
+			result, err = toolError("Database operation was canceled.")
 		}
 		s.logOperation(ctx, audit, outcome, time.Since(started))
 		return result, err
@@ -68,10 +114,46 @@ func (s *MCPServer) auditResourceHandler(name string, handler server.ResourceHan
 		audit := &operationAudit{MCPMethod: "resources/read", ResourceURI: "faucet://" + name, ResourceName: name, AuthorizationResult: "not_checked"}
 		ctx = context.WithValue(ctx, auditContextKey{}, audit)
 		started := time.Now()
+		var cancel context.CancelFunc
+		var release func()
+		if parsed, err := url.Parse(request.Params.URI); err == nil && parsed.Scheme == "faucet" && parsed.Host == "schema" {
+			serviceName := strings.TrimPrefix(parsed.Path, "/")
+			audit.ServiceName = serviceName
+			if leasedCtx, cfg, done, leaseErr := s.registry.AcquireContext(ctx, serviceName); leaseErr == nil {
+				ctx, release = leasedCtx, done
+				timeout := model.EffectiveQueryTimeout(cfg.Timeouts, 0)
+				if parentDeadline, ok := ctx.Deadline(); ok {
+					if remaining := time.Until(parentDeadline); remaining < timeout {
+						timeout = max(remaining, time.Duration(0))
+					}
+				}
+				audit.EffectiveTimeoutMs = timeout.Milliseconds()
+				ctx, cancel = context.WithTimeout(ctx, timeout)
+			}
+		}
 		contents, err := handler(ctx, request)
+		ctxErr := ctx.Err()
+		if cancel != nil {
+			cancel()
+		}
+		if release != nil {
+			release()
+		}
 		outcome := "success"
 		if err != nil {
 			outcome = "handler_error"
+		}
+		if ctxErr == context.DeadlineExceeded {
+			audit.Termination = "timed_out"
+			outcome = "timed_out"
+			contents = nil
+			err = errors.New("Database operation timed out.")
+		}
+		if ctxErr == context.Canceled && audit.EffectiveTimeoutMs > 0 {
+			audit.Termination = "cancelled"
+			outcome = "cancelled"
+			contents = nil
+			err = errors.New("Database operation was canceled.")
 		}
 		s.logOperation(ctx, audit, outcome, time.Since(started))
 		return contents, err
@@ -134,6 +216,8 @@ func (s *MCPServer) logOperation(ctx context.Context, audit *operationAudit, out
 		"authorization_summary", summary,
 		"truncation_reason_category", audit.TruncationReason,
 		"duration_ms", float64(elapsed.Microseconds())/1000,
+		"effective_timeout_ms", audit.EffectiveTimeoutMs,
+		"termination", audit.Termination,
 	)
 }
 

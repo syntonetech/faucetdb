@@ -9,11 +9,11 @@ import (
 func TestDefaultPoolConfig(t *testing.T) {
 	pc := DefaultPoolConfig()
 
-	if pc.MaxOpenConns != 100 {
-		t.Errorf("MaxOpenConns = %d, want 100", pc.MaxOpenConns)
+	if pc.MaxOpenConns != 10 {
+		t.Errorf("MaxOpenConns = %d, want 10", pc.MaxOpenConns)
 	}
-	if pc.MaxIdleConns != 25 {
-		t.Errorf("MaxIdleConns = %d, want 25", pc.MaxIdleConns)
+	if pc.MaxIdleConns != 2 {
+		t.Errorf("MaxIdleConns = %d, want 2", pc.MaxIdleConns)
 	}
 	if pc.ConnMaxLifetime != 5*time.Minute {
 		t.Errorf("ConnMaxLifetime = %v, want %v", pc.ConnMaxLifetime, 5*time.Minute)
@@ -26,19 +26,63 @@ func TestDefaultPoolConfig(t *testing.T) {
 	}
 }
 
+func TestDefaultTimeoutConfigAndEffectiveQueryTimeout(t *testing.T) {
+	if got := DefaultTimeoutConfig("mssql"); got.ConnectTimeout != 10*time.Second || got.DefaultQueryTimeout != 30*time.Second || got.MaxQueryTimeout != 120*time.Second {
+		t.Fatalf("unexpected SQL Server timeout defaults: %+v", got)
+	}
+	if got := DefaultTimeoutConfig("sqlite"); got.ConnectTimeout != 0 || got.DefaultQueryTimeout != 30*time.Second || got.MaxQueryTimeout != 120*time.Second {
+		t.Fatalf("unsupported connect timeout should be absent: %+v", got)
+	}
+	cfg := TimeoutConfig{DefaultQueryTimeout: 30 * time.Second, MaxQueryTimeout: 120 * time.Second}
+	for _, tc := range []struct{ requested, want time.Duration }{
+		{0, 30 * time.Second},
+		{5 * time.Second, 5 * time.Second},
+		{300 * time.Second, 120 * time.Second},
+	} {
+		if got := EffectiveQueryTimeout(cfg, tc.requested); got != tc.want {
+			t.Errorf("EffectiveQueryTimeout(%v) = %v, want %v", tc.requested, got, tc.want)
+		}
+	}
+}
+
+func TestValidateResourceConfig(t *testing.T) {
+	pool, timeouts := DefaultPoolConfig(), DefaultTimeoutConfig("postgres")
+	if err := ValidateResourceConfig("postgres", pool, timeouts); err != nil {
+		t.Fatal(err)
+	}
+	pool.MaxIdleConns = 0
+	if err := ValidateResourceConfig("postgres", pool, timeouts); err != nil {
+		t.Fatalf("zero idle connections is valid: %v", err)
+	}
+	pool.MaxOpenConns = 1001
+	if err := ValidateResourceConfig("postgres", pool, timeouts); err == nil {
+		t.Fatal("expected excessive pool size to fail")
+	}
+	pool = DefaultPoolConfig()
+	timeouts.ConnectTimeout = 0
+	if err := ValidateResourceConfig("postgres", pool, timeouts); err == nil {
+		t.Fatal("expected zero supported connect timeout to fail")
+	}
+	timeouts = DefaultTimeoutConfig("sqlite")
+	timeouts.ConnectTimeout = time.Second
+	if err := ValidateResourceConfig("sqlite", pool, timeouts); err == nil {
+		t.Fatal("unsupported connect timeout must be rejected")
+	}
+}
+
 func TestServiceConfigJSON(t *testing.T) {
 	now := time.Date(2025, 1, 15, 12, 0, 0, 0, time.UTC)
 	sc := ServiceConfig{
-		ID:       1,
-		Name:     "testdb",
-		Label:    "Test Database",
-		Driver:   "postgres",
-		DSN:      "postgres://user:pass@localhost/db",
-		Schema:   "public",
-		ReadOnly: false,
-		RawSQL:   true,
-		IsActive: true,
-		Pool:     DefaultPoolConfig(),
+		ID:        1,
+		Name:      "testdb",
+		Label:     "Test Database",
+		Driver:    "postgres",
+		DSN:       "postgres://user:pass@localhost/db",
+		Schema:    "public",
+		ReadOnly:  false,
+		RawSQL:    true,
+		IsActive:  true,
+		Pool:      DefaultPoolConfig(),
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
@@ -351,7 +395,7 @@ func TestSchemaStructure(t *testing.T) {
 					{Name: "id", Position: 1, Type: "integer", GoType: "int64", JsonType: "number", IsPrimaryKey: true, IsAutoIncrement: true},
 					{Name: "name", Position: 2, Type: "varchar", GoType: "string", JsonType: "string"},
 				},
-				PrimaryKey: []string{"id"},
+				PrimaryKey:  []string{"id"},
 				ForeignKeys: []ForeignKey{},
 				Indexes:     []Index{{Name: "idx_users_name", Columns: []string{"name"}, IsUnique: false}},
 				RowCount:    &rowCount,
