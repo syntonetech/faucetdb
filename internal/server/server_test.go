@@ -1909,6 +1909,55 @@ func TestMCPEndpoint_E2E_APIKeyAuth(t *testing.T) {
 	}
 }
 
+func TestAPIKeyRenamePreservesRESTAndMCPAuthentication(t *testing.T) {
+	env, rawKey := newTestEnvWithSQLite(t)
+	t.Cleanup(env.registry.CloseAll)
+
+	stored, err := env.store.GetAPIKeyByHash(context.Background(), config.HashAPIKey(rawKey))
+	if err != nil {
+		t.Fatalf("GetAPIKeyByHash: %v", err)
+	}
+	adminToken := env.adminToken(t)
+	rr := env.doAuth(t, http.MethodPut, fmt.Sprintf("/api/v1/system/api-key/%d", stored.ID), jsonBody(t, map[string]string{
+		"label": "改名后的数据库读取密钥",
+	}), adminToken)
+	assertStatus(t, rr, http.StatusOK)
+
+	// The original plaintext key still authenticates the same authorized data route.
+	rr = env.doAPIKey(t, http.MethodGet, "/api/v1/testdb/_table/users", nil, rawKey)
+	assertStatus(t, rr, http.StatusOK)
+	var rows model.ListResponse
+	decodeJSON(t, rr, &rows)
+	if rows.Meta == nil || rows.Meta.Count != 3 {
+		t.Fatalf("REST query after rename returned metadata %+v, want 3 rows", rows.Meta)
+	}
+
+	// Verify the original key also completes a real Streamable HTTP MCP handshake.
+	ts := httptest.NewServer(env.server.Router())
+	defer ts.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	mcpC, err := mcpClient.NewStreamableHttpClient(ts.URL+"/mcp", mcpTransport.WithHTTPHeaders(map[string]string{
+		"X-API-Key": rawKey,
+	}))
+	if err != nil {
+		t.Fatalf("NewStreamableHttpClient: %v", err)
+	}
+	if err := mcpC.Start(ctx); err != nil {
+		t.Fatalf("MCP Start with original key after rename: %v", err)
+	}
+	defer mcpC.Close()
+	initReq := mcp.InitializeRequest{}
+	initReq.Params.ProtocolVersion = mcp.LATEST_PROTOCOL_VERSION
+	initReq.Params.ClientInfo = mcp.Implementation{Name: "apikey-rename-regression", Version: "1.0.0"}
+	if _, err := mcpC.Initialize(ctx, initReq); err != nil {
+		t.Fatalf("MCP Initialize with original key after rename: %v", err)
+	}
+	if _, err := mcpC.ListTools(ctx, mcp.ListToolsRequest{}); err != nil {
+		t.Fatalf("MCP ListTools with original key after rename: %v", err)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Data API integration tests (filter-based PATCH, error codes, CRUD)
 // ---------------------------------------------------------------------------
