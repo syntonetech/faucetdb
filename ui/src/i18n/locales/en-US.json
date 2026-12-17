@@ -79,6 +79,7 @@
   },
   "errors": {
     "requestFailed": "The request failed. Please try again.",
+    "httpStatus": "Request failed (HTTP {{status}}).",
     "network": "Could not connect to Faucet. Check your connection and try again.",
     "timeout": "The request timed out. Please try again.",
     "required": "This field is required.",
@@ -151,6 +152,9 @@
     "resume": "Resume",
     "reconnect": "Reconnect",
     "testSucceeded": "Connection works",
+    "connectionWarningSaved": "Saved, but the connection failed. Check the settings and try again.",
+    "connectionWarningUpdated": "Reconnection failed: {{details}}",
+    "connectionDiagnostic": "Connection diagnostic: {{details}}",
     "removeConfirmTitle": "Remove {{name}}?",
     "removeConfirmBefore": "Its API at",
     "removeConfirmAfter": "and its MCP tools stop working right away. The database itself is not touched.",

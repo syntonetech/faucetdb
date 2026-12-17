@@ -22,19 +22,7 @@ This repository is the SyntoneTech-maintained fork of [faucetdb/faucet](https://
 
 PostgreSQL, MySQL, MariaDB (through the MySQL connector), Microsoft SQL Server, Oracle, Snowflake, and SQLite. Driver features and schema discovery vary by database.
 
-## Quick start with Docker Compose
-
-The repository's root `docker-compose.yml` builds the image from the checked-out source and starts a local PostgreSQL demo database. It is for local evaluation; change its example credentials and configuration before using a production deployment.
-
-```sh
-git clone https://github.com/syntonetech/faucetdb.git
-cd faucetdb
-docker compose up --build -d
-```
-
-Open [http://localhost:8080](http://localhost:8080), create the first administrator, then add the demo PostgreSQL service in the administration UI with host `postgres`, port `5432`, database `demo`, username `faucet`, and password `faucet`. These are local demo values only. The compose file also publishes PostgreSQL on localhost for local tools. Stop it with `docker compose down`; add `-v` only when you also want to remove the demo database and Faucet data volumes.
-
-There is no SyntoneTech prebuilt Docker, npm, or Homebrew package. Docker Compose builds from source. Do not use upstream distribution packages as a substitute for this fork.
+There is no SyntoneTech prebuilt Docker, npm, or Homebrew package. Do not use upstream distribution packages as a substitute for this fork.
 
 ## Install a release binary
 

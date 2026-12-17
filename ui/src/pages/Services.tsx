@@ -11,6 +11,16 @@ import { serverOrigin } from '../lib/format';
 import { serviceHealth, useHealth } from '../lib/server';
 import { useI18n } from '../i18n/provider';
 
+function connectionDiagnostic(message: string, t: ReturnType<typeof useI18n>['t']): string {
+  const savedWarning = 'Service saved but connection failed. Check the connection settings and try again.';
+  const updatedWarningPrefix = 'Service updated but reconnection failed: ';
+  if (message === savedWarning) return t('services.connectionWarningSaved');
+  if (message.startsWith(updatedWarningPrefix)) {
+    return t('services.connectionWarningUpdated', { details: message.slice(updatedWarningPrefix.length) });
+  }
+  return t('services.connectionDiagnostic', { details: message });
+}
+
 export function Services() {
   const { t } = useI18n();
   const [services, setServices] = useState<ServiceRecord[] | null>(null);
@@ -54,7 +64,7 @@ export function Services() {
       const res = await apiFetch(`/api/v1/system/service/${encodeURIComponent(name)}/test`);
       setResult(name, {
         ok: true,
-        message: res.message && res.message !== 'Connection successful' ? res.message : t('services.testSucceeded'),
+        message: res.message && res.message !== 'Connection successful' ? connectionDiagnostic(res.message, t) : t('services.testSucceeded'),
       });
       load();
       refreshHealth();
@@ -110,7 +120,7 @@ export function Services() {
         body: { is_active: active },
       });
       if (active && res.connection_warning) {
-        setResult(svc.name, { ok: false, message: res.connection_warning });
+        setResult(svc.name, { ok: false, message: connectionDiagnostic(res.connection_warning, t) });
         toast(t('services.resumeFailedToConnect', { name: svc.name }), 'bad');
       } else {
         setResult(svc.name);
@@ -129,7 +139,7 @@ export function Services() {
     setFlash(svc.name);
     setRowResult((r) => {
       const { [svc.name]: _, ...rest } = r;
-      return warning ? { ...rest, [svc.name]: { ok: false, message: warning } } : rest;
+      return warning ? { ...rest, [svc.name]: { ok: false, message: connectionDiagnostic(warning, t) } } : rest;
     });
     if (warning) toast(t('services.savedNotConnected', { name: svc.name }), 'bad');
     else toast(t(wasEditing ? 'services.savedChanges' : 'services.added', { name: svc.name }));
@@ -198,7 +208,7 @@ export function Services() {
             const endpoint = `${serverOrigin()}/api/v1/${svc.name}`;
             const result =
               rowResult[svc.name] ||
-              (svc.is_active && svc.status === 'error' && svc.connection_error ? { ok: false, message: svc.connection_error } : undefined);
+              (svc.is_active && svc.status === 'error' && svc.connection_error ? { ok: false, message: connectionDiagnostic(svc.connection_error, t) } : undefined);
             const unhealthy = svc.is_active && serviceHealth(svc, checks[svc.name]).status === 'bad';
             return (
               <div key={svc.name} class={`px-5 py-4 ${flash === svc.name ? 'anim-flash' : ''}`}>

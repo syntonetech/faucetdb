@@ -22,19 +22,7 @@ Faucet 可将 SQL 数据库转换为 REST API 和 [MCP](https://modelcontextprot
 
 PostgreSQL、MySQL、MariaDB（通过 MySQL 连接器）、Microsoft SQL Server、Oracle、Snowflake 和 SQLite。不同数据库支持的驱动功能和架构发现能力可能不同。
 
-## 使用 Docker Compose 快速启动
-
-仓库根目录的 `docker-compose.yml` 会从当前源码构建镜像，并启动本地 PostgreSQL 演示数据库。此配置用于本地试用；生产部署前请更改示例凭据和配置。
-
-```sh
-git clone https://github.com/syntonetech/faucetdb.git
-cd faucetdb
-docker compose up --build -d
-```
-
-打开 [http://localhost:8080](http://localhost:8080)，创建首个管理员，然后在管理界面添加演示 PostgreSQL 数据源：主机填 `postgres`、端口 `5432`、数据库 `demo`、用户名和密码均为 `faucet`。这些值仅用于本机演示。Compose 文件也会在本机发布 PostgreSQL 端口，供其他本地工具连接。使用 `docker compose down` 停止服务；只有确实要删除演示数据库和 Faucet 数据卷时才添加 `-v`。
-
-目前 SyntoneTech 没有预构建的 Docker、npm 或 Homebrew 安装包。Docker Compose 会从源码构建。请勿使用上游发行包代替此分支。
+目前 SyntoneTech 没有预构建的 Docker、npm 或 Homebrew 安装包。请勿使用上游发行包代替此分支。
 
 ## 安装发行版二进制文件
 

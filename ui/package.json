@@ -9,7 +9,7 @@
     "typecheck": "tsc --noEmit",
     "i18n:check": "node scripts/i18n-check.mjs",
     "test:i18n": "node --experimental-strip-types --test src/i18n/__tests__/*.test.mjs",
-    "test:unit": "node --experimental-strip-types --test src/lib/__tests__/*.test.mjs",
+    "test:unit": "node --experimental-strip-types --test src/lib/__tests__/*.test.mjs src/hooks/__tests__/*.test.mjs",
     "test:e2e": "playwright test"
   },
   "license": "ISC",

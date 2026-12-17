@@ -1,5 +1,6 @@
 import { useState, useCallback } from 'preact/hooks';
 import { i18n } from '../i18n';
+import { apiErrorDisplayMessage } from './api-error-message';
 
 interface ApiOptions {
   method?: string;
@@ -110,6 +111,19 @@ export async function apiFetchRaw<T = any>(path: string, body: BodyInit, method 
 }
 
 export function errorMessage(err: unknown, fallback?: string): string {
+  if (err instanceof ApiError) {
+    return apiErrorDisplayMessage(
+      err.status,
+      err.message,
+      i18n.resolvedLanguage || i18n.language,
+      fallback,
+      {
+        network: String(i18n.t('errors.network')),
+        httpStatus: (status) => String(i18n.t('errors.httpStatus', { status })),
+        unknown: String(i18n.t('errors.unknown')),
+      }
+    );
+  }
   return err instanceof Error && err.message ? err.message : fallback || i18n.t('errors.unknown');
 }
 

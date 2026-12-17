@@ -3,7 +3,7 @@ import { ServiceRecord } from '../components/ConnectionForm';
 import { DatabaseEditorActions, DatabaseEditorBody, useDatabaseEditor } from '../components/DatabaseDrawer';
 import { Icon } from '../components/Icon';
 import { Button, Field, Input, Notice, PasswordInput, useId } from '../components/ui';
-import { errorMessage } from '../hooks/useApi';
+import { ApiError, errorMessage } from '../hooks/useApi';
 import { useI18n } from '../i18n/provider';
 import { LanguageSwitcher } from '../components/LanguageSwitcher';
 
@@ -91,7 +91,7 @@ function AdminStep({ onDone }: { onDone: () => void }) {
         body: JSON.stringify({ email: form.email, password: form.password }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error?.message || t('setup.createFailed', { status: res.status }));
+      if (!res.ok) throw new ApiError(data.error?.message || t('setup.createFailed', { status: res.status }), res.status);
       if (data.session_token) localStorage.setItem('faucet_session', data.session_token);
       localStorage.setItem('faucet_admin_email', form.email);
       onDone();

@@ -79,6 +79,7 @@
   },
   "errors": {
     "requestFailed": "请求失败，请重试。",
+    "httpStatus": "请求失败（HTTP {{status}}）。",
     "network": "无法连接到 Faucet，请检查网络后重试。",
     "timeout": "请求超时，请重试。",
     "required": "此项为必填项。",
@@ -151,6 +152,9 @@
     "resume": "恢复",
     "reconnect": "重新连接",
     "testSucceeded": "连接正常",
+    "connectionWarningSaved": "已保存，但连接失败。请检查连接设置后重试。",
+    "connectionWarningUpdated": "重新连接失败：{{details}}",
+    "connectionDiagnostic": "连接诊断：{{details}}",
     "removeConfirmTitle": "确定移除 {{name}}？",
     "removeConfirmBefore": "以下 API 地址：",
     "removeConfirmAfter": "及其 MCP 工具将立即停止工作。此操作不会修改数据库本身。",
