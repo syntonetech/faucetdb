@@ -11,6 +11,11 @@ server:
   # 整数，TCP 端口，默认 8080。IIS 使用 --port %HTTP_PLATFORM_PORT% 覆盖此项；
   # 动态端口由 HttpPlatformHandler 分配，不要在模板中固定该端口。
   port: 8080
+  # 只有 Go 进程看到的直接 TCP 对端可放在此处。仅这些 IP/CIDR 的
+  # Forwarded / X-Forwarded-* 头会被信任；默认不信任任何代理。
+  # IIS/HPH 部署请配置实际连接 Go 子进程的本机地址，并确认上游代理
+  # 会覆盖或清理转发头，避免传递客户端提供的伪造值。
+  trusted_proxies: []
 
 # 2. MCP Streamable HTTP 安全策略
 mcp:

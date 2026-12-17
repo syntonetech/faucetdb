@@ -661,13 +661,16 @@ function RoleEditor({ open, role, copyFrom, roles, services, keyCounts, catalog,
   const rightsReduced = removedRules.length > 0 || (!!role && role.is_active && !form.is_active);
   const changedRules = [...addedRules, ...removedRules, ...(activeStateChanged ? currentAccess : [])];
   const affectedServices = [...new Set(changedRules.map((rule) => rule.service_name))];
-  const affectedTools = [...new Set(catalog.filter((permission) => permission.mcp_tools.length > 0 &&
-    changedRules.some((changed) => permission.rules.some((mapped) =>
-      changed.component === '*' || changed.component === mapped.component ||
-      (mapped.component.endsWith('*') && changed.component.startsWith(mapped.component.slice(0, -1))) ||
-      (changed.component.endsWith('*') && mapped.component.startsWith(changed.component.slice(0, -1))),
-    )),
-  ).flatMap((permission) => permission.mcp_tools))];
+  const affectedTools = [...new Set(catalog.flatMap((permission) => {
+    const tools = permission.mcp_tools ?? [];
+    if (tools.length === 0) return [];
+    const mapped = permission.rules.some((rule) => changedRules.some((changed) =>
+      changed.component === '*' || changed.component === rule.component ||
+      (rule.component.endsWith('*') && changed.component.startsWith(rule.component.slice(0, -1))) ||
+      (changed.component.endsWith('*') && rule.component.startsWith(changed.component.slice(0, -1))),
+    ));
+    return mapped ? tools : [];
+  }))];
   const associatedKeyCount = role ? keyCounts.get(role.id)?.total || 0 : 0;
   const comparisonRole = roles.find((item) => String(item.id) === compareRoleId);
   const comparisonRules = comparisonRole?.access || [];

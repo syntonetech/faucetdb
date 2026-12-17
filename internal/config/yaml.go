@@ -20,6 +20,7 @@ type YAMLConfig struct {
 type ServerConfig struct {
 	Host            string     `yaml:"host"`
 	Port            int        `yaml:"port"`
+	TrustedProxies  []string   `yaml:"trusted_proxies"`
 	MaxBodySize     string     `yaml:"max_body_size"`
 	MaxBatchSize    int        `yaml:"max_batch_size"`
 	ShutdownTimeout string     `yaml:"shutdown_timeout"`
@@ -105,6 +106,7 @@ func DefaultYAMLConfig() *YAMLConfig {
 		Server: ServerConfig{
 			Host:            "0.0.0.0",
 			Port:            8080,
+			TrustedProxies:  []string{},
 			MaxBodySize:     "10MB",
 			MaxBatchSize:    1000,
 			ShutdownTimeout: "30s",

@@ -50,6 +50,10 @@ func newTestEnv(t *testing.T) *testEnv {
 }
 
 func newTestEnvWithLogWriter(t *testing.T, logWriter io.Writer) *testEnv {
+	return newTestEnvWithConfig(t, DefaultConfig(), logWriter)
+}
+
+func newTestEnvWithConfig(t *testing.T, cfg Config, logWriter io.Writer) *testEnv {
 	t.Helper()
 
 	store, err := config.NewStore("") // in-memory SQLite
@@ -62,7 +66,6 @@ func newTestEnvWithLogWriter(t *testing.T, logWriter io.Writer) *testEnv {
 	registry := connector.NewRegistry()
 	logger := slog.New(slog.NewJSONHandler(logWriter, nil))
 
-	cfg := DefaultConfig()
 	srv := New(cfg, registry, store, authSvc, logger)
 
 	return &testEnv{
@@ -1523,6 +1526,33 @@ func TestMCPInfo_EndpointField(t *testing.T) {
 	second := transports[1].(map[string]interface{})
 	if second["type"] != "stdio" {
 		t.Errorf("second transport type = %v, want stdio", second["type"])
+	}
+}
+
+func TestMCPInfoReceivesConfiguredTrustedProxies(t *testing.T) {
+	prefixes, err := ParseTrustedProxies([]string{"10.8.0.0/16"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := DefaultConfig()
+	cfg.TrustedProxies = prefixes
+	env := newTestEnvWithConfig(t, cfg, io.Discard)
+	env.seedAdmin(t)
+	token := env.adminToken(t)
+
+	req := httptest.NewRequest(http.MethodGet, "http://faucet-internal:8080/api/v1/system/mcp", nil)
+	req.RemoteAddr = "10.8.4.5:12345"
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("X-Forwarded-Proto", "https")
+	req.Header.Set("X-Forwarded-Host", "faucet.example")
+	rr := httptest.NewRecorder()
+	env.server.ServeHTTP(rr, req)
+	assertStatus(t, rr, http.StatusOK)
+
+	var response map[string]interface{}
+	decodeJSON(t, rr, &response)
+	if got := response["mcp_endpoint"]; got != "https://faucet.example/mcp" {
+		t.Fatalf("mcp_endpoint = %v, want https://faucet.example/mcp", got)
 	}
 }
 

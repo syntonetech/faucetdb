@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -32,10 +33,11 @@ type SystemHandler struct {
 	serviceConfigMu sync.Mutex
 
 	// Version is the running Faucet version, reported by Info and MCPInfo.
-	Version   string
-	Commit    string
-	BuildTime string
-	StartedAt time.Time
+	Version        string
+	Commit         string
+	BuildTime      string
+	StartedAt      time.Time
+	TrustedProxies []netip.Prefix
 }
 
 // NewSystemHandler creates a new SystemHandler.
@@ -1301,16 +1303,10 @@ func (h *SystemHandler) MCPInfo(w http.ResponseWriter, r *http.Request) {
 		{"uri": "faucet://schema/{service}", "description": "Full schema for a database service: tables, columns, keys and indexes"},
 	}
 
-	// Derive the MCP endpoint URL from the incoming request.
-	scheme := "http"
-	if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
-		scheme = "https"
-	}
-	host := r.Host
-	if fwd := r.Header.Get("X-Forwarded-Host"); fwd != "" {
-		host = fwd
-	}
-	mcpEndpoint := fmt.Sprintf("%s://%s/mcp", scheme, host)
+	// Forwarding headers are used only when the immediate TCP peer is an
+	// explicitly configured trusted proxy. Browser clients derive their
+	// display URL from their own origin.
+	mcpEndpoint := mcpEndpointForRequest(r, h.TrustedProxies)
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"server_name":    "Faucet Database API",

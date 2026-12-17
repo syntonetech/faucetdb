@@ -105,22 +105,33 @@ func PermissionCatalog() []PermissionDefinition {
 			DescriptionZH: "允许查看存储过程名称。",
 			DescriptionEN: "Allows listing stored-procedure names.",
 			Category:      "structure", ServiceScope: "one exact data source", Operations: []string{"GET"},
-			Rules: []CatalogRule{{Component: "_proc", VerbMask: 1}}, Grantable: true,
+			Rules: []CatalogRule{{Component: "_proc", VerbMask: 1}}, Grantable: true, MCPTools: []string{},
 		},
 		{
 			ID: "procedure.execute", NameZH: "执行存储过程", NameEN: "Execute stored procedures",
 			DescriptionZH: "允许调用所选数据源的存储过程。",
 			DescriptionEN: "Allows calling stored procedures in the selected data source.",
 			Category:      "query", ServiceScope: "one exact data source", Operations: []string{"POST"},
-			Rules: []CatalogRule{{Component: "_proc/*", VerbMask: 2}}, Grantable: true,
+			Rules: []CatalogRule{{Component: "_proc/*", VerbMask: 2}}, Grantable: true, MCPTools: []string{},
 		},
 		{
 			ID: "admin.config", NameZH: "管理配置", NameEN: "Manage configuration",
 			DescriptionZH: "角色和数据源管理接口仅接受管理员会话，不属于普通角色可授予的 RBAC 路径。",
 			DescriptionEN: "Role and data-source management endpoints require an administrator session and are not grantable to ordinary roles.",
 			Category:      "admin", ServiceScope: "administrator session", Operations: []string{},
-			Rules: []CatalogRule{}, Grantable: false,
+			Rules: []CatalogRule{}, Grantable: false, MCPTools: []string{},
 		},
+	}
+	for i := range items {
+		if items[i].Operations == nil {
+			items[i].Operations = []string{}
+		}
+		if items[i].Rules == nil {
+			items[i].Rules = []CatalogRule{}
+		}
+		if items[i].MCPTools == nil {
+			items[i].MCPTools = []string{}
+		}
 	}
 	return items
 }

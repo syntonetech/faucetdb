@@ -219,7 +219,10 @@ export function MCP() {
   }
 
   const origin = serverOrigin();
-  const url = info?.mcp_endpoint || `${origin}/mcp`;
+  // This page is rendered in the browser that will use the endpoint. Its
+  // origin is authoritative for the public scheme and host, even when a
+  // reverse proxy does not forward trusted external request metadata.
+  const url = `${origin}/mcp`;
   const key = apiKey.trim() || KEY_PLACEHOLDER;
   const samples = clientSamples(url, origin, key, t);
 

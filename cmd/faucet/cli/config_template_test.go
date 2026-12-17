@@ -30,7 +30,7 @@ func TestWindowsYAMLTemplateLoadsWithOnlySupportedKeys(t *testing.T) {
 		t.Fatalf("ReadConfig(%s): %v", templatePath, err)
 	}
 
-	wantKeys := []string{"cors.allowed_origins", "mcp.allowed_hosts", "mcp.allowed_origins", "mcp.max_body_size", "server.host", "server.port"}
+	wantKeys := []string{"cors.allowed_origins", "mcp.allowed_hosts", "mcp.allowed_origins", "mcp.max_body_size", "server.host", "server.port", "server.trusted_proxies"}
 	gotKeys := config.AllKeys()
 	sort.Strings(gotKeys)
 	if !reflect.DeepEqual(gotKeys, wantKeys) {
@@ -47,6 +47,33 @@ func TestWindowsYAMLTemplateLoadsWithOnlySupportedKeys(t *testing.T) {
 	}
 	if got := config.Get("mcp.allowed_hosts"); !reflect.DeepEqual(got, []interface{}{}) {
 		t.Fatalf("mcp.allowed_hosts raw value = %#v, want empty YAML sequence", got)
+	}
+	if got := config.Get("server.trusted_proxies"); !reflect.DeepEqual(got, []interface{}{}) {
+		t.Fatalf("server.trusted_proxies raw value = %#v, want empty YAML sequence", got)
+	}
+}
+
+func TestConfiguredTrustedProxies(t *testing.T) {
+	viper.Reset()
+	t.Cleanup(viper.Reset)
+	t.Setenv("FAUCET_SERVER_TRUSTED_PROXIES", "127.0.0.1 10.20.0.0/16")
+	got, err := configuredTrustedProxies()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"127.0.0.1/32", "10.20.0.0/16"}
+	if len(got) != len(want) {
+		t.Fatalf("configuredTrustedProxies() = %v, want %v", got, want)
+	}
+	for i, prefix := range got {
+		if prefix.String() != want[i] {
+			t.Errorf("configuredTrustedProxies()[%d] = %q, want %q", i, prefix, want[i])
+		}
+	}
+
+	t.Setenv("FAUCET_SERVER_TRUSTED_PROXIES", "proxy.example")
+	if _, err := configuredTrustedProxies(); err == nil {
+		t.Fatal("invalid trusted proxy configuration should fail")
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -199,6 +200,10 @@ func runServe(host string, port int, noUI, dev bool) error {
 	if err != nil {
 		return err
 	}
+	trustedProxies, err := configuredTrustedProxies()
+	if err != nil {
+		return err
+	}
 
 	fmt.Print(banner)
 	fmt.Println()
@@ -361,6 +366,7 @@ func runServe(host string, port int, noUI, dev bool) error {
 		CORSOrigins:       viper.GetStringSlice("cors.allowed_origins"),
 		MCPAllowedHosts:   mcpAllowedHosts,
 		MCPAllowedOrigins: viper.GetStringSlice("mcp.allowed_origins"),
+		TrustedProxies:    trustedProxies,
 		EnableUI:          !noUI,
 		MaxBodySize:       viper.GetInt64("mcp.max_body_size"),
 		Version:           versionString(),
@@ -389,6 +395,35 @@ func runServe(host string, port int, noUI, dev bool) error {
 	fmt.Println()
 
 	return srv.ListenAndServe()
+}
+
+func configuredTrustedProxies() ([]netip.Prefix, error) {
+	const key = "server.trusted_proxies"
+	raw := viper.Get(key)
+	if value, ok := os.LookupEnv("FAUCET_SERVER_TRUSTED_PROXIES"); ok && value != "" {
+		// Environment values use a whitespace or comma separated list, matching
+		// the other Faucet host-list settings.
+		raw = strings.Fields(strings.ReplaceAll(value, ",", " "))
+	}
+	var entries []string
+	switch value := raw.(type) {
+	case nil:
+		entries = nil
+	case []string:
+		entries = value
+	case []interface{}:
+		entries = make([]string, len(value))
+		for i, entry := range value {
+			proxy, ok := entry.(string)
+			if !ok {
+				return nil, fmt.Errorf("%s entries must be IP addresses or CIDRs", key)
+			}
+			entries[i] = proxy
+		}
+	default:
+		return nil, fmt.Errorf("%s must be a YAML sequence of IP addresses or CIDRs", key)
+	}
+	return server.ParseTrustedProxies(entries)
 }
 
 func configuredMCPAllowedHosts() ([]string, error) {

@@ -20,7 +20,7 @@ export interface PermissionDefinition {
   rules: CatalogRule[];
   grantable: boolean;
   derived: boolean;
-  mcp_tools: string[];
+  mcp_tools?: string[] | null;
   risk?: string;
 }
 
@@ -198,7 +198,7 @@ export function PermissionMatrix({ services, catalog, access, onChange }: {
                           <p>{locale === 'zh-CN' ? permission.description_zh : permission.description_en}</p>
                           {permission.operations.length > 0 && <p class="mt-1 text-fg-muted">{t('roles.permissionOperations')}: {permission.operations.join(', ')}</p>}
                           {permission.rules.length > 0 && <div class="mt-1"><p class="text-fg-muted">{t('roles.permissionRawRules')}:</p>{permission.rules.map((rule) => <code key={`${rule.component}-${rule.verb_mask}`} class="block font-mono">{rule.component} · {verbNames(rule.verb_mask)}</code>)}</div>}
-                          {permission.mcp_tools.length > 0 && <p class="mt-1 text-fg-muted">{t('roles.permissionMCPTools')}: {permission.mcp_tools.join(', ')}</p>}
+                          {(permission.mcp_tools ?? []).length > 0 && <p class="mt-1 text-fg-muted">{t('roles.permissionMCPTools')}: {(permission.mcp_tools ?? []).join(', ')}</p>}
                           {permission.risk === 'high' && <p class="mt-1 text-warn">{t('roles.permissionHighRisk')}</p>}
                         </div>
                       </details>

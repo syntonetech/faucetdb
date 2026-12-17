@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"os/signal"
 	"path"
 	"strings"
@@ -36,6 +37,7 @@ type Config struct {
 	CORSOrigins       []string
 	MCPAllowedHosts   []string
 	MCPAllowedOrigins []string
+	TrustedProxies    []netip.Prefix
 	EnableUI          bool
 	MaxBodySize       int64 // bytes
 	Version           string
@@ -147,6 +149,7 @@ func (s *Server) setupRouter() {
 		sysHandler.Commit = s.cfg.Commit
 		sysHandler.BuildTime = s.cfg.BuildTime
 		sysHandler.StartedAt = s.cfg.StartedAt
+		sysHandler.TrustedProxies = s.cfg.TrustedProxies
 		r.Get("/setup", sysHandler.SetupStatus)
 		r.Post("/setup", sysHandler.SetupCreateAdmin)
 
