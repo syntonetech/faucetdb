@@ -1,11 +1,16 @@
 package config
 
 import (
+	"database/sql"
 	"fmt"
 	"strings"
 )
 
 func (s *Store) migrate() error {
+	connectTimeoutColumnExisted, err := s.hasServiceColumn("connect_timeout_ms")
+	if err != nil {
+		return fmt.Errorf("inspect services migration state: %w", err)
+	}
 	migrations := []string{
 		`CREATE TABLE IF NOT EXISTS services (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -101,7 +106,6 @@ func (s *Store) migrate() error {
 		`ALTER TABLE services ADD COLUMN connect_timeout_ms INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE services ADD COLUMN default_query_timeout_ms INTEGER NOT NULL DEFAULT 30000`,
 		`ALTER TABLE services ADD COLUMN max_query_timeout_ms INTEGER NOT NULL DEFAULT 120000`,
-		`UPDATE services SET connect_timeout_ms = 10000 WHERE driver IN ('mssql', 'postgres', 'mysql') AND connect_timeout_ms = 0`,
 
 		// v7 marks services whose pool zero values use explicit .6.4 semantics.
 		// Existing rows retain the behavior of pre-.6.4 connector setup until an
@@ -123,10 +127,39 @@ func (s *Store) migrate() error {
 			return fmt.Errorf("migration failed: %w\nSQL: %s", err, m)
 		}
 	}
+	// This backfill belongs to the v6 column addition. The migration list is
+	// replayed at startup, so only apply it when the column did not exist before
+	// this migration run; otherwise a configured zero timeout would be reset on
+	// every later .6.4/.6.5 startup.
+	if !connectTimeoutColumnExisted {
+		if _, err := s.db.Exec(`UPDATE services SET connect_timeout_ms = 10000 WHERE driver IN ('mssql', 'postgres', 'mysql') AND connect_timeout_ms = 0`); err != nil {
+			return fmt.Errorf("backfill v6 connection timeouts: %w", err)
+		}
+	}
 	if err := s.migrateKnowledgeV9(); err != nil {
 		return err
 	}
 	return s.migrateSystemDeletionAuditV10()
+}
+
+func (s *Store) hasServiceColumn(name string) (bool, error) {
+	var columns []struct {
+		CID        int            `db:"cid"`
+		Name       string         `db:"name"`
+		Type       string         `db:"type"`
+		NotNull    int            `db:"notnull"`
+		Default    sql.NullString `db:"dflt_value"`
+		PrimaryKey int            `db:"pk"`
+	}
+	if err := s.db.Select(&columns, "PRAGMA table_info(services)"); err != nil {
+		return false, err
+	}
+	for _, column := range columns {
+		if column.Name == name {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // migrateSystemDeletionAuditV10 adds durable, non-secret audit records for

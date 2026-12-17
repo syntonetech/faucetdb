@@ -1,3 +1,20 @@
+# v0.1.15-syntone.6.5-rc2 (production candidate; not a formal release)
+
+## Production preparation and ReadALL scope
+
+- Rebuilds Windows x64 from the reviewed `.6.5` line with the read-only template's two service-scoped GET rules for `_knowledge` and `_knowledge/*`.
+- Keeps these knowledge grants GET-only and limited to the services selected for the read-only template. AI SQL, Maintenance, other templates, MCP authorization, and administrator-only knowledge management are unchanged.
+- Existing saved roles are not rewritten by the SQLite migration. For production `ReadALL`, an administrator must add the two GET rules for `SuposMain` separately and preserve its other rules.
+- Adds a read-only preflight, complete backup with SHA-256 manifest, post-upgrade verification, and full `.6.4` rollback kit. Scripts require explicit site paths and do not stop services.
+- Runs the legacy v6 connection-timeout default backfill only when `connect_timeout_ms` is first added. Reopening an existing `.6.4` database no longer resets an intentionally configured zero timeout.
+
+## Compatibility
+
+- SQLite v10 adds only `system_deletion_audit` and its timestamp index. Existing tables, columns, knowledge records, roles, API keys, permission rules, key expiry, and revocation state are not rewritten.
+- This package remains a candidate. It has not been tagged, published, or deployed to production.
+
+---
+
 # v0.1.15-syntone.6.5-rc1 (candidate; not a formal release)
 
 ## Added and improved
