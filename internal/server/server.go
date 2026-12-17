@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"net/http"
 	"os/signal"
+	"path"
+	"strings"
 	"syscall"
 	"time"
 
@@ -290,8 +292,12 @@ func (s *Server) setupRouter() {
 			r.Get("/faucet-logo.svg", func(w http.ResponseWriter, r *http.Request) {
 				fileServer.ServeHTTP(w, r)
 			})
-			// SPA fallback: serve index.html for all UI routes
+			// Shared SPA entry point for explicit routes and history fallback.
 			spaHandler := func(w http.ResponseWriter, r *http.Request) {
+				if path.Ext(r.URL.Path) != "" {
+					fileServer.ServeHTTP(w, r)
+					return
+				}
 				f, err := distFS.Open("index.html")
 				if err != nil {
 					http.Error(w, "UI not available", http.StatusNotFound)
@@ -302,6 +308,31 @@ func (s *Server) setupRouter() {
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
 				http.ServeContent(w, r, "index.html", stat.ModTime(), f.(io.ReadSeeker))
 			}
+			// History fallback is only for browser document navigations. Keep
+			// API, MCP, health, and dynamic service API paths on their existing
+			// handlers, and let file requests retain FileServer's normal 404.
+			r.NotFound(func(w http.ResponseWriter, req *http.Request) {
+				if req.Method != http.MethodGet && req.Method != http.MethodHead {
+					http.NotFound(w, req)
+					return
+				}
+
+				requestPath := path.Clean("/" + strings.TrimPrefix(req.URL.Path, "/"))
+				if isReservedNonUIPath(requestPath) {
+					http.NotFound(w, req)
+					return
+				}
+				if path.Ext(requestPath) != "" {
+					fileServer.ServeHTTP(w, req)
+					return
+				}
+				if !acceptsHTMLDocument(req) {
+					http.NotFound(w, req)
+					return
+				}
+				spaHandler(w, req)
+			})
+
 			r.Get("/admin", spaHandler)
 			r.Get("/admin/*", spaHandler)
 			r.Get("/setup", spaHandler)
@@ -318,6 +349,30 @@ func (s *Server) setupRouter() {
 	}
 
 	s.router = r
+}
+
+func acceptsHTMLDocument(r *http.Request) bool {
+	for _, accepted := range strings.Split(r.Header.Get("Accept"), ",") {
+		mediaType := strings.TrimSpace(strings.SplitN(accepted, ";", 2)[0])
+		if strings.EqualFold(mediaType, "text/html") || strings.EqualFold(mediaType, "application/xhtml+xml") {
+			return true
+		}
+	}
+	return false
+}
+
+func isReservedNonUIPath(requestPath string) bool {
+	if requestPath == "/api" || strings.HasPrefix(requestPath, "/api/") ||
+		requestPath == "/mcp" || strings.HasPrefix(requestPath, "/mcp/") ||
+		requestPath == "/assets" || strings.HasPrefix(requestPath, "/assets/") ||
+		requestPath == "/healthz" || requestPath == "/readyz" || requestPath == "/openapi.json" {
+		return true
+	}
+
+	// Service REST routes are rooted at /{serviceName}/_schema, /_table,
+	// /_proc, or /_doc. Keep unknown paths in this namespace out of the SPA.
+	segments := strings.Split(strings.Trim(requestPath, "/"), "/")
+	return len(segments) > 1 && strings.HasPrefix(segments[1], "_")
 }
 
 // handleHealthz is a liveness probe. Returns 200 if the process is running.
