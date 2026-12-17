@@ -22,7 +22,7 @@ try {
     $version = (& $exe version --json | ConvertFrom-Json)
     if ($version.version -ne 'v0.1.15-syntone.4' -or $version.os -ne 'windows' -or $version.arch -ne 'amd64') { throw "Unexpected EXE identity: $($version | ConvertTo-Json -Compress)" }
 
-    $runtimeConfig = (Get-Content -LiteralPath $templatePath -Raw).Replace("  allowed_hosts: []", "  allowed_hosts:`r`n    - faucet.di.syntone.cc")
+    $runtimeConfig = (Get-Content -LiteralPath $templatePath -Raw).Replace("  allowed_hosts: []", "  allowed_hosts:`r`n    - faucet.example.com")
     [IO.File]::WriteAllText($configPath, $runtimeConfig, [Text.UTF8Encoding]::new($false))
 
     $null = & $exe --data-dir $dataDir --config $configPath role create --name release-smoke --verbs GET 2>&1
@@ -75,11 +75,11 @@ try {
         }
     } | ConvertTo-Json -Depth 10 -Compress
     $request = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Post, $baseUrl + '/mcp')
-    $request.Headers.Host = 'faucet.di.syntone.cc'
+    $request.Headers.Host = 'faucet.example.com'
     $request.Headers.Accept.ParseAdd('application/json')
     $request.Headers.Accept.ParseAdd('text/event-stream')
     $request.Headers.Add('X-API-Key', $apiKey)
-    $request.Headers.Add('X-Forwarded-Host', 'faucet.di.syntone.cc')
+    $request.Headers.Add('X-Forwarded-Host', 'faucet.example.com')
     $request.Content = [System.Net.Http.StringContent]::new($initialize, [Text.Encoding]::UTF8, 'application/json')
     $initializeResponse = $http.SendAsync($request).GetAwaiter().GetResult()
     $initializeBody = $initializeResponse.Content.ReadAsStringAsync().GetAwaiter().GetResult()
@@ -91,12 +91,12 @@ try {
     $rejectedRequest.Headers.Host = 'attacker.invalid'
     $rejectedRequest.Headers.Accept.ParseAdd('application/json')
     $rejectedRequest.Headers.Add('X-API-Key', $apiKey)
-    $rejectedRequest.Headers.Add('X-Forwarded-Host', 'faucet.di.syntone.cc')
+    $rejectedRequest.Headers.Add('X-Forwarded-Host', 'faucet.example.com')
     $rejectedRequest.Content = [System.Net.Http.StringContent]::new($initialize, [Text.Encoding]::UTF8, 'application/json')
     $rejectedResponse = $http.SendAsync($rejectedRequest).GetAwaiter().GetResult()
     if ([int]$rejectedResponse.StatusCode -ne 403) { throw "Unlisted Host status was $([int]$rejectedResponse.StatusCode), expected 403." }
 
-    "version=$($version.version) commit=$($version.commit) windows=$($version.os)/$($version.arch) health=200 anonymous_mcp=401 authorized_initialize=200 proxy_host=faucet.di.syntone.cc rejected_host=403 ui_locales=zh-CN,en-US"
+    "version=$($version.version) commit=$($version.commit) windows=$($version.os)/$($version.arch) health=200 anonymous_mcp=401 authorized_initialize=200 proxy_host=faucet.example.com rejected_host=403 ui_locales=zh-CN,en-US"
 }
 finally {
     if ($http) { $http.Dispose() }
