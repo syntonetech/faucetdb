@@ -17,3 +17,11 @@ var ErrAPIKeyMustBeRevoked = errors.New("API key must be revoked before permanen
 // ErrDeletionActorRequired prevents permanent deletion from producing audit
 // records without an authenticated administrator identity.
 var ErrDeletionActorRequired = errors.New("administrator actor is required for permanent deletion")
+
+// ErrRoleRevisionConflict prevents a stale role editor from replacing a newer
+// saved policy.
+var ErrRoleRevisionConflict = errors.New("role was changed by another administrator")
+
+// ErrAPIKeyRoleConflict prevents a stale API-key editor from overwriting a
+// newer role assignment.
+var ErrAPIKeyRoleConflict = errors.New("API key role was changed by another administrator")

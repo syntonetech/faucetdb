@@ -175,6 +175,7 @@ func (s *Server) setupRouter() {
 
 				// Role management
 				r.Get("/role", sysHandler.ListRoles)
+				r.Get("/permission-catalog", sysHandler.PermissionCatalog)
 				r.Post("/role", sysHandler.CreateRole)
 				r.Get("/role/{roleId}", sysHandler.GetRole)
 				r.Put("/role/{roleId}", sysHandler.UpdateRole)

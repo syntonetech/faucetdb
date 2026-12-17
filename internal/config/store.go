@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -348,14 +349,21 @@ func (s *Store) DeleteService(ctx context.Context, id int64) error {
 // CreateRole inserts a new role. The ID, CreatedAt, and UpdatedAt fields are
 // populated after a successful insert.
 func (s *Store) CreateRole(ctx context.Context, role *model.Role) error {
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin role creation: %w", err)
+	}
+	defer tx.Rollback()
+
 	now := time.Now().UTC()
 	role.CreatedAt = now
 	role.UpdatedAt = now
+	role.Revision = 1
 
 	const q = `INSERT INTO roles (name, description, is_active, created_at, updated_at)
 		VALUES (:name, :description, :is_active, :created_at, :updated_at)`
 
-	result, err := s.db.NamedExecContext(ctx, q, role)
+	result, err := tx.NamedExecContext(ctx, q, role)
 	if err != nil {
 		return fmt.Errorf("insert role: %w", err)
 	}
@@ -365,7 +373,28 @@ func (s *Store) CreateRole(ctx context.Context, role *model.Role) error {
 		return fmt.Errorf("get role id: %w", err)
 	}
 	role.ID = id
+	if _, err := tx.ExecContext(ctx, "INSERT INTO role_revisions (role_id, revision) VALUES (?, 1)", id); err != nil {
+		return fmt.Errorf("create role revision: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit role creation: %w", err)
+	}
 	return nil
+}
+
+type roleRevisionReader interface {
+	GetContext(context.Context, interface{}, string, ...interface{}) error
+}
+
+func readRoleRevision(ctx context.Context, reader roleRevisionReader, roleID int64) (int64, error) {
+	var revision int64
+	if err := reader.GetContext(ctx, &revision, "SELECT revision FROM role_revisions WHERE role_id = ?", roleID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, ErrNotFound
+		}
+		return 0, err
+	}
+	return revision, nil
 }
 
 // GetRole returns a role by ID, including its access rules.
@@ -377,6 +406,11 @@ func (s *Store) GetRole(ctx context.Context, id int64) (*model.Role, error) {
 		}
 		return nil, fmt.Errorf("get role: %w", err)
 	}
+	revision, err := readRoleRevision(ctx, s.db, id)
+	if err != nil {
+		return nil, fmt.Errorf("get role revision: %w", err)
+	}
+	role.Revision = revision
 
 	access, err := s.GetRoleAccess(ctx, id)
 	if err != nil {
@@ -395,6 +429,11 @@ func (s *Store) GetRoleByName(ctx context.Context, name string) (*model.Role, er
 		}
 		return nil, fmt.Errorf("get role by name: %w", err)
 	}
+	revision, err := readRoleRevision(ctx, s.db, role.ID)
+	if err != nil {
+		return nil, fmt.Errorf("get role revision: %w", err)
+	}
+	role.Revision = revision
 	access, err := s.GetRoleAccess(ctx, role.ID)
 	if err != nil {
 		return nil, fmt.Errorf("get role access: %w", err)
@@ -411,6 +450,11 @@ func (s *Store) ListRoles(ctx context.Context) ([]model.Role, error) {
 	}
 
 	for i := range roles {
+		revision, err := readRoleRevision(ctx, s.db, roles[i].ID)
+		if err != nil {
+			return nil, fmt.Errorf("get role revision for role %d: %w", roles[i].ID, err)
+		}
+		roles[i].Revision = revision
 		access, err := s.GetRoleAccess(ctx, roles[i].ID)
 		if err != nil {
 			return nil, fmt.Errorf("get role access for role %d: %w", roles[i].ID, err)
@@ -423,13 +467,18 @@ func (s *Store) ListRoles(ctx context.Context) ([]model.Role, error) {
 // UpdateRole updates an existing role. The UpdatedAt field is refreshed
 // automatically.
 func (s *Store) UpdateRole(ctx context.Context, role *model.Role) error {
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin role update: %w", err)
+	}
+	defer tx.Rollback()
 	role.UpdatedAt = time.Now().UTC()
 
 	const q = `UPDATE roles SET
 		name = :name, description = :description, is_active = :is_active, updated_at = :updated_at
 		WHERE id = :id`
 
-	result, err := s.db.NamedExecContext(ctx, q, role)
+	result, err := tx.NamedExecContext(ctx, q, role)
 	if err != nil {
 		return fmt.Errorf("update role: %w", err)
 	}
@@ -440,7 +489,223 @@ func (s *Store) UpdateRole(ctx context.Context, role *model.Role) error {
 	if n == 0 {
 		return ErrNotFound
 	}
+	if _, err := tx.ExecContext(ctx, "UPDATE role_revisions SET revision = revision + 1 WHERE role_id = ?", role.ID); err != nil {
+		return fmt.Errorf("increment role revision: %w", err)
+	}
+	if err := tx.GetContext(ctx, &role.Revision, "SELECT revision FROM role_revisions WHERE role_id = ?", role.ID); err != nil {
+		return fmt.Errorf("read updated role revision: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit role update: %w", err)
+	}
 	return nil
+}
+
+// CreateRoleWithAccess inserts a role and all of its initial rules atomically.
+func (s *Store) CreateRoleWithAccess(ctx context.Context, role *model.Role, actorAdminID int64) error {
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin role creation: %w", err)
+	}
+	defer tx.Rollback()
+
+	now := time.Now().UTC()
+	role.CreatedAt, role.UpdatedAt, role.Revision = now, now, 1
+	result, err := tx.NamedExecContext(ctx, `INSERT INTO roles
+		(name, description, is_active, created_at, updated_at)
+		VALUES (:name, :description, :is_active, :created_at, :updated_at)`, role)
+	if err != nil {
+		return fmt.Errorf("insert role: %w", err)
+	}
+	role.ID, err = result.LastInsertId()
+	if err != nil {
+		return fmt.Errorf("get role id: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO role_revisions (role_id, revision) VALUES (?, 1)", role.ID); err != nil {
+		return fmt.Errorf("create role revision: %w", err)
+	}
+	if err := replaceRoleAccessTx(ctx, tx, role.ID, role.Access); err != nil {
+		return err
+	}
+	access, err := getRoleAccessTx(ctx, tx, role.ID)
+	if err != nil {
+		return err
+	}
+	afterJSON, err := json.Marshal(roleAuditSnapshot(*role, access))
+	if err != nil {
+		return fmt.Errorf("encode new role audit snapshot: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO system_rbac_audit
+		(actor_admin_id, action, resource_type, resource_id, resource_label, before_json, after_json)
+		VALUES (?, 'role_created', 'role', ?, ?, '{}', ?)`, actorAdminID, role.ID, role.Name, string(afterJSON)); err != nil {
+		return fmt.Errorf("audit role creation: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit role creation: %w", err)
+	}
+	role.Access = access
+	return nil
+}
+
+// UpdateRoleConfiguration atomically updates role metadata and, when access
+// is non-nil, replaces its rules. expectedRevision protects the saved policy
+// from a stale editor. The before/after snapshots and the mutation commit in
+// the same SQLite transaction.
+func (s *Store) UpdateRoleConfiguration(ctx context.Context, role *model.Role, access []model.RoleAccess, replaceAccess bool, expectedRevision, actorAdminID int64) error {
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin role update: %w", err)
+	}
+	defer tx.Rollback()
+
+	var before model.Role
+	if err := tx.GetContext(ctx, &before, "SELECT * FROM roles WHERE id = ?", role.ID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return fmt.Errorf("read role before update: %w", err)
+	}
+	before.Revision, err = readRoleRevision(ctx, tx, role.ID)
+	if err != nil {
+		return fmt.Errorf("read role revision before update: %w", err)
+	}
+	if before.Revision != expectedRevision {
+		return ErrRoleRevisionConflict
+	}
+	beforeAccess, err := getRoleAccessTx(ctx, tx, role.ID)
+	if err != nil {
+		return err
+	}
+
+	now := time.Now().UTC()
+	result, err := tx.ExecContext(ctx, `UPDATE roles
+		SET name = ?, description = ?, is_active = ?, updated_at = ?
+		WHERE id = ?`, role.Name, role.Description, role.IsActive, now, role.ID)
+	if err != nil {
+		return fmt.Errorf("update role metadata: %w", err)
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("update role rows affected: %w", err)
+	}
+	if changed == 0 {
+		return ErrNotFound
+	}
+	result, err = tx.ExecContext(ctx, `UPDATE role_revisions SET revision = revision + 1
+		WHERE role_id = ? AND revision = ?`, role.ID, expectedRevision)
+	if err != nil {
+		return fmt.Errorf("increment role revision conditionally: %w", err)
+	}
+	changed, err = result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("check role revision update: %w", err)
+	}
+	if changed == 0 {
+		return ErrRoleRevisionConflict
+	}
+	if replaceAccess {
+		if err := replaceRoleAccessTx(ctx, tx, role.ID, access); err != nil {
+			return err
+		}
+	}
+	afterAccess := beforeAccess
+	if replaceAccess {
+		afterAccess, err = getRoleAccessTx(ctx, tx, role.ID)
+		if err != nil {
+			return err
+		}
+	}
+	beforeJSON, afterJSON := roleAuditSnapshot(before, beforeAccess), roleAuditSnapshot(*role, afterAccess)
+	if beforeJSON != afterJSON {
+		action := "role_updated"
+		if !sameRoleRules(beforeAccess, afterAccess) {
+			action = "role_permissions_changed"
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO system_rbac_audit
+			(actor_admin_id, action, resource_type, resource_id, resource_label, before_json, after_json)
+			VALUES (?, ?, 'role', ?, ?, ?, ?)`, actorAdminID, action, role.ID, role.Name, beforeJSON, afterJSON); err != nil {
+			return fmt.Errorf("audit role update: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit role update: %w", err)
+	}
+	role.Access = afterAccess
+	role.UpdatedAt = now
+	role.Revision = expectedRevision + 1
+	return nil
+}
+
+func getRoleAccessTx(ctx context.Context, tx *sqlx.Tx, roleID int64) ([]model.RoleAccess, error) {
+	var rows []roleAccessRow
+	if err := tx.SelectContext(ctx, &rows, "SELECT * FROM role_access WHERE role_id = ? ORDER BY id", roleID); err != nil {
+		return nil, fmt.Errorf("get role access in transaction: %w", err)
+	}
+	access := make([]model.RoleAccess, 0, len(rows))
+	for _, row := range rows {
+		rule, err := row.toModel()
+		if err != nil {
+			return nil, err
+		}
+		access = append(access, rule)
+	}
+	return access, nil
+}
+
+func replaceRoleAccessTx(ctx context.Context, tx *sqlx.Tx, roleID int64, access []model.RoleAccess) error {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM role_access WHERE role_id = ?", roleID); err != nil {
+		return fmt.Errorf("delete existing role access: %w", err)
+	}
+	const insertQ = `INSERT INTO role_access
+		(role_id, service_name, component, verb_mask, requestor_mask, filters_json, filter_op)
+		VALUES (:role_id, :service_name, :component, :verb_mask, :requestor_mask, :filters_json, :filter_op)`
+	for _, rule := range access {
+		rule.RoleID = roleID
+		if strings.TrimSpace(rule.ServiceName) == "" {
+			rule.ServiceName = "*"
+		}
+		if strings.TrimSpace(rule.Component) == "" {
+			rule.Component = "*"
+		}
+		if rule.FilterOp == "" {
+			rule.FilterOp = "AND"
+		}
+		row, err := roleAccessRowFromModel(rule)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.NamedExecContext(ctx, insertQ, row); err != nil {
+			return fmt.Errorf("insert role access: %w", err)
+		}
+	}
+	return nil
+}
+
+func roleAuditSnapshot(role model.Role, access []model.RoleAccess) string {
+	type ruleSnapshot struct {
+		ServiceName   string         `json:"service_name"`
+		Component     string         `json:"component"`
+		VerbMask      int            `json:"verb_mask"`
+		RequestorMask int            `json:"requestor_mask"`
+		Filters       []model.Filter `json:"filters"`
+		FilterOp      string         `json:"filter_op"`
+	}
+	rules := make([]ruleSnapshot, 0, len(access))
+	for _, rule := range access {
+		rules = append(rules, ruleSnapshot{rule.ServiceName, rule.Component, rule.VerbMask, rule.RequestorMask, rule.Filters, rule.FilterOp})
+	}
+	snapshot := struct {
+		Name        string         `json:"name"`
+		Description string         `json:"description"`
+		IsActive    bool           `json:"is_active"`
+		Access      []ruleSnapshot `json:"access"`
+	}{role.Name, role.Description, role.IsActive, rules}
+	data, _ := json.Marshal(snapshot)
+	return string(data)
+}
+
+func sameRoleRules(a, b []model.RoleAccess) bool {
+	return roleAuditSnapshot(model.Role{}, a) == roleAuditSnapshot(model.Role{}, b)
 }
 
 // PermanentlyDeleteRole conditionally deletes a role and writes its audit row
@@ -594,6 +859,9 @@ func (s *Store) SetRoleAccess(ctx context.Context, roleID int64, access []model.
 		if _, err := tx.NamedExecContext(ctx, insertQ, row); err != nil {
 			return fmt.Errorf("insert role access: %w", err)
 		}
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE role_revisions SET revision = revision + 1 WHERE role_id = ?", roleID); err != nil {
+		return fmt.Errorf("increment role revision after rule replacement: %w", err)
 	}
 
 	return tx.Commit()
@@ -764,6 +1032,98 @@ func (s *Store) UpdateAPIKeyDetails(ctx context.Context, key *model.APIKey) erro
 		return ErrNotFound
 	}
 	return nil
+}
+
+// UpdateAPIKeyAdminFields changes only explicitly supplied display metadata
+// and/or the role assignment. Credential material, ID, expiry, creation time
+// and active/revoked state are never included in the update statement.
+func (s *Store) UpdateAPIKeyAdminFields(ctx context.Context, id int64, label, description *string, newRoleID, expectedRoleID *int64, actorAdminID int64) (*model.APIKey, error) {
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin API key update: %w", err)
+	}
+	defer tx.Rollback()
+
+	var key model.APIKey
+	if err := tx.GetContext(ctx, &key, "SELECT * FROM api_keys WHERE id = ?", id); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("read API key before update: %w", err)
+	}
+	if newRoleID != nil && expectedRoleID != nil && key.RoleID != *expectedRoleID {
+		return nil, ErrAPIKeyRoleConflict
+	}
+	if newRoleID != nil {
+		var targetRoleID int64
+		if err := tx.GetContext(ctx, &targetRoleID, "SELECT id FROM roles WHERE id = ?", *newRoleID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil, ErrNotFound
+			}
+			return nil, fmt.Errorf("validate target API key role: %w", err)
+		}
+	}
+	oldRoleID := key.RoleID
+	if label != nil {
+		key.Label = *label
+	}
+	if description != nil {
+		key.Description = *description
+	}
+	if newRoleID != nil {
+		key.RoleID = *newRoleID
+	}
+
+	sets := make([]string, 0, 3)
+	args := make([]any, 0, 5)
+	if label != nil {
+		sets = append(sets, "label = ?")
+		args = append(args, *label)
+	}
+	if description != nil {
+		sets = append(sets, "description = ?")
+		args = append(args, *description)
+	}
+	if newRoleID != nil {
+		sets = append(sets, "role_id = ?")
+		args = append(args, *newRoleID)
+	}
+	if len(sets) > 0 {
+		query := "UPDATE api_keys SET " + strings.Join(sets, ", ") + " WHERE id = ?"
+		args = append(args, id)
+		if newRoleID != nil {
+			query += " AND role_id = ?"
+			args = append(args, oldRoleID)
+		}
+		result, err := tx.ExecContext(ctx, query, args...)
+		if err != nil {
+			return nil, fmt.Errorf("update API key administrator fields: %w", err)
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return nil, fmt.Errorf("update API key rows affected: %w", err)
+		}
+		if n == 0 {
+			if newRoleID != nil {
+				return nil, ErrAPIKeyRoleConflict
+			}
+			return nil, ErrNotFound
+		}
+	}
+
+	if newRoleID != nil && oldRoleID != *newRoleID {
+		before, _ := json.Marshal(map[string]int64{"role_id": oldRoleID})
+		after, _ := json.Marshal(map[string]int64{"role_id": *newRoleID})
+		if _, err := tx.ExecContext(ctx, `INSERT INTO system_rbac_audit
+			(actor_admin_id, action, resource_type, resource_id, resource_label, before_json, after_json)
+			VALUES (?, 'api_key_role_changed', 'api_key', ?, ?, ?, ?)`, actorAdminID, id, key.KeyPrefix, string(before), string(after)); err != nil {
+			return nil, fmt.Errorf("audit API key role change: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit API key update: %w", err)
+	}
+	return &key, nil
 }
 
 // ListAPIKeys returns all API keys.

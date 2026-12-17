@@ -48,9 +48,10 @@ func Authenticate(authSvc *service.AuthService) func(http.Handler) http.Handler 
 					return
 				}
 				principal = &Principal{
-					Type:   rbac.PrincipalAPIKey,
-					KeyID:  p.KeyID,
-					RoleID: p.RoleID,
+					Type:                 rbac.PrincipalAPIKey,
+					KeyID:                p.KeyID,
+					RoleID:               p.RoleID,
+					ResolveCurrentAPIKey: true,
 				}
 			}
 
@@ -104,7 +105,7 @@ func AuthenticateMCPAPIKey(authSvc *service.AuthService, logger *slog.Logger) fu
 				return
 			}
 
-			principal := &Principal{Type: rbac.PrincipalAPIKey, KeyID: validated.KeyID, RoleID: validated.RoleID}
+			principal := &Principal{Type: rbac.PrincipalAPIKey, KeyID: validated.KeyID, RoleID: validated.RoleID, ResolveCurrentAPIKey: true}
 			logMCPAuth(logger, r, principal.KeyID, principal.RoleID, true, "authenticated")
 			ctx := rbac.WithPrincipal(r.Context(), principal)
 			next.ServeHTTP(w, r.WithContext(ctx))

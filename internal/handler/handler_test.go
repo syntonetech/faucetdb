@@ -70,6 +70,7 @@ func newTestEnv(t *testing.T) *testEnv {
 		r.Get("/info", sysHandler.Info)
 
 		r.Get("/role", sysHandler.ListRoles)
+		r.Get("/permission-catalog", sysHandler.PermissionCatalog)
 		r.Post("/role", sysHandler.CreateRole)
 		r.Get("/role/{roleId}", sysHandler.GetRole)
 		r.Put("/role/{roleId}", sysHandler.UpdateRole)

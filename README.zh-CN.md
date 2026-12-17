@@ -6,7 +6,7 @@ Faucet 可将 SQL 数据库转换为 REST API 和 [MCP](https://modelcontextprot
 
 本仓库是 SyntoneTech 维护的 [faucetdb/faucet](https://github.com/faucetdb/faucet) 分支。Go Module Path、`faucet` CLI 命令、REST 路径以及 MCP 工具和资源标识保持与上游兼容。本项目的代码和发行版在此仓库单独维护。
 
-> **发行状态：** SyntoneTech 最近一次正式发行版本为 `v0.1.15-syntone.6.4`。`v0.1.15-syntone.6.5` 仍是开发候选版本，只有维护者批准并正式发布后才算正式版本。可在[发行页面](https://github.com/syntonetech/faucetdb/releases)查看已有制品；已发布的 `.6.4` 二进制包面向 Windows x64。
+> **发行状态：** SyntoneTech 最近一次正式发行版本为 `v0.1.15-syntone.6.4`。`.6.5` 和 `.6.6` 均为开发候选版本，尚未正式发布。可在[发行页面](https://github.com/syntonetech/faucetdb/releases)查看已发布制品；正式版 `.6.4` 二进制包面向 Windows x64。
 
 ## 功能
 

@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 
-test('renames an API key and clears its description without rotating it', async ({ page }) => {
+test('changes an API key role without rotating it and edits its description', async ({ page }) => {
   let keyRecord: Record<string, any> = {
     id: 12,
     label: 'Old finance client',
@@ -32,7 +32,10 @@ test('renames an API key and clears its description without rotating it', async 
       return route.fulfill({ json: keyRecord });
     }
     if (url.pathname.endsWith('/system/role')) {
-      return route.fulfill({ json: { resource: [{ id: 3, name: 'Read only', is_active: true, access: [] }] } });
+      return route.fulfill({ json: { resource: [
+        { id: 3, name: 'Read only', is_active: true, access: [] },
+        { id: 4, name: 'Maintenance', is_active: true, access: [] },
+      ] } });
     }
     if (url.pathname.endsWith('/system/service')) return route.fulfill({ json: { resource: [] } });
     return route.fulfill({ json: { resource: [] } });
@@ -44,9 +47,13 @@ test('renames an API key and clears its description without rotating it', async 
   await page.getByRole('button', { name: 'Edit' }).click();
   await page.getByLabel('Name').fill('East China reports');
   await page.getByLabel('Description').fill('');
+  await page.getByLabel('Role').selectOption('4');
   await page.getByRole('button', { name: 'Save' }).click();
+  const confirmation = page.getByRole('dialog');
+  await expect(confirmation.getByRole('heading', { name: "Change this API key's role?" })).toBeVisible();
+  await confirmation.getByRole('button', { name: 'Change role' }).click();
 
-  await expect.poll(() => updateBody).toEqual({ label: 'East China reports', description: '' });
+  await expect.poll(() => updateBody).toEqual({ label: 'East China reports', description: '', role_id: 4, expected_role_id: 3 });
   await expect(page.getByRole('heading', { name: 'East China reports' })).toBeVisible();
   await expect(page.getByText('旧说明')).toHaveCount(0);
 });

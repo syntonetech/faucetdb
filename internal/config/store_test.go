@@ -934,6 +934,146 @@ func TestSetRoleAccess_NormalizesEmptyPatterns(t *testing.T) {
 	}
 }
 
+func TestUpdateRoleConfigurationIsAtomicOptimisticAndAudited(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	role := &model.Role{Name: "audited-role", Description: "reader", IsActive: true, Access: []model.RoleAccess{{ServiceName: "erp", Component: "_table/customers", VerbMask: model.VerbGet}}}
+	if err := s.CreateRoleWithAccess(ctx, role, 72); err != nil {
+		t.Fatalf("CreateRoleWithAccess: %v", err)
+	}
+	expectedRevision := role.Revision
+	updated := &model.Role{ID: role.ID, Name: role.Name, Description: role.Description, IsActive: true}
+	newAccess := []model.RoleAccess{{ServiceName: "erp", Component: "_table/orders", VerbMask: model.VerbGet}}
+	if err := s.UpdateRoleConfiguration(ctx, updated, newAccess, true, expectedRevision, 73); err != nil {
+		t.Fatalf("UpdateRoleConfiguration: %v", err)
+	}
+	if updated.Revision != expectedRevision+1 || len(updated.Access) != 1 || updated.Access[0].Component != "_table/orders" {
+		t.Fatalf("updated role response is inconsistent: %+v", updated)
+	}
+	var actorID int64
+	var action, beforeJSON, afterJSON string
+	if err := s.db.QueryRowx(`SELECT actor_admin_id, action, before_json, after_json FROM system_rbac_audit WHERE resource_type='role' AND resource_id=? ORDER BY id DESC LIMIT 1`, role.ID).Scan(&actorID, &action, &beforeJSON, &afterJSON); err != nil {
+		t.Fatalf("read role audit: %v", err)
+	}
+	if actorID != 73 || action != "role_permissions_changed" || !strings.Contains(beforeJSON, "_table/customers") || !strings.Contains(afterJSON, "_table/orders") {
+		t.Fatalf("incorrect role audit: actor=%d action=%q before=%s after=%s", actorID, action, beforeJSON, afterJSON)
+	}
+
+	stale := &model.Role{ID: role.ID, Name: "must-not-win", IsActive: true}
+	if err := s.UpdateRoleConfiguration(ctx, stale, []model.RoleAccess{{ServiceName: "erp", Component: "_table/payroll", VerbMask: model.VerbGet}}, true, expectedRevision, 74); !errors.Is(err, ErrRoleRevisionConflict) {
+		t.Fatalf("stale role update error = %v, want ErrRoleRevisionConflict", err)
+	}
+	stored, err := s.GetRole(ctx, role.ID)
+	if err != nil {
+		t.Fatalf("GetRole after conflict: %v", err)
+	}
+	if stored.Name != role.Name || stored.Revision != expectedRevision+1 || len(stored.Access) != 1 || stored.Access[0].Component != "_table/orders" {
+		t.Fatalf("conflicted transaction changed role state: %+v", stored)
+	}
+	var auditCount int
+	if err := s.db.Get(&auditCount, `SELECT COUNT(*) FROM system_rbac_audit WHERE resource_type='role' AND resource_id=?`, role.ID); err != nil {
+		t.Fatalf("count role audit: %v", err)
+	}
+	if auditCount != 2 {
+		t.Fatalf("audit count after rejected conflict = %d, want create and update records", auditCount)
+	}
+}
+
+func TestConcurrentRoleConfigurationUpdatesCannotOverwriteEachOther(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	role := &model.Role{Name: "concurrent-role", IsActive: true, Access: []model.RoleAccess{{ServiceName: "erp", Component: "_table/old", VerbMask: model.VerbGet}}}
+	if err := s.CreateRoleWithAccess(ctx, role, 70); err != nil {
+		t.Fatalf("CreateRoleWithAccess: %v", err)
+	}
+
+	start := make(chan struct{})
+	errs := make(chan error, 2)
+	for _, table := range []string{"first", "second"} {
+		table := table
+		go func() {
+			<-start
+			update := &model.Role{ID: role.ID, Name: role.Name, Description: table, IsActive: true}
+			errs <- s.UpdateRoleConfiguration(ctx, update, []model.RoleAccess{{ServiceName: "erp", Component: "_table/" + table, VerbMask: model.VerbGet}}, true, role.Revision, 71)
+		}()
+	}
+	close(start)
+
+	successes := 0
+	for i := 0; i < 2; i++ {
+		if err := <-errs; err == nil {
+			successes++
+		}
+	}
+	if successes != 1 {
+		t.Fatalf("successful concurrent saves = %d, want exactly one", successes)
+	}
+
+	stored, err := s.GetRole(ctx, role.ID)
+	if err != nil {
+		t.Fatalf("GetRole after concurrent saves: %v", err)
+	}
+	if stored.Revision != role.Revision+1 || len(stored.Access) != 1 {
+		t.Fatalf("concurrent saves left inconsistent role state: %+v", stored)
+	}
+	if stored.Description != "first" && stored.Description != "second" {
+		t.Fatalf("role description does not match a committed editor: %q", stored.Description)
+	}
+	if stored.Access[0].Component != "_table/"+stored.Description {
+		t.Fatalf("committed description and permissions came from different editors: %+v", stored)
+	}
+}
+
+func TestUpdateAPIKeyAdminFieldsAuditsOnlyNonSecretRoleIDs(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	roleA := &model.Role{Name: "key-role-a", IsActive: true}
+	roleB := &model.Role{Name: "key-role-b", IsActive: true}
+	if err := s.CreateRole(ctx, roleA); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateRole(ctx, roleB); err != nil {
+		t.Fatal(err)
+	}
+	rawKey := "faucet_store_role_audit_nonsecret_00001"
+	expiry := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+	key := &model.APIKey{KeyHash: HashAPIKey(rawKey), KeyPrefix: rawKey[:15], Label: "client", RoleID: roleA.ID, IsActive: true, ExpiresAt: &expiry}
+	if err := s.CreateAPIKey(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	newRoleID, expectedRoleID := roleB.ID, roleA.ID
+	newLabel := "client v2"
+	updated, err := s.UpdateAPIKeyAdminFields(ctx, key.ID, &newLabel, nil, &newRoleID, &expectedRoleID, 91)
+	if err != nil {
+		t.Fatalf("UpdateAPIKeyAdminFields: %v", err)
+	}
+	if updated.ID != key.ID || updated.KeyHash != key.KeyHash || updated.RoleID != roleB.ID || updated.Label != newLabel || !updated.IsActive || updated.ExpiresAt == nil || !updated.ExpiresAt.Equal(expiry) || !updated.CreatedAt.Equal(key.CreatedAt) {
+		t.Fatalf("role edit changed key identity/state: %+v", updated)
+	}
+	var actorID int64
+	var action, beforeJSON, afterJSON, label string
+	if err := s.db.QueryRowx(`SELECT actor_admin_id, action, resource_label, before_json, after_json FROM system_rbac_audit WHERE resource_type='api_key' AND resource_id=?`, key.ID).Scan(&actorID, &action, &label, &beforeJSON, &afterJSON); err != nil {
+		t.Fatalf("read key role audit: %v", err)
+	}
+	if actorID != 91 || action != "api_key_role_changed" || label != key.KeyPrefix || !strings.Contains(beforeJSON, fmt.Sprintf(`"role_id":%d`, roleA.ID)) || !strings.Contains(afterJSON, fmt.Sprintf(`"role_id":%d`, roleB.ID)) {
+		t.Fatalf("incorrect key-role audit: actor=%d action=%q label=%q before=%s after=%s", actorID, action, label, beforeJSON, afterJSON)
+	}
+	if strings.Contains(beforeJSON+afterJSON+label, rawKey) || strings.Contains(beforeJSON+afterJSON+label, key.KeyHash) {
+		t.Fatal("key role audit contains credential material")
+	}
+	if err := s.RevokeAPIKey(ctx, key.ID); err != nil {
+		t.Fatal(err)
+	}
+	oldRoleID, expected := roleA.ID, roleB.ID
+	updated, err = s.UpdateAPIKeyAdminFields(ctx, key.ID, nil, nil, &oldRoleID, &expected, 91)
+	if err != nil {
+		t.Fatalf("change revoked key role: %v", err)
+	}
+	if updated.IsActive || updated.RoleID != roleA.ID {
+		t.Fatalf("role update restored a revoked key: %+v", updated)
+	}
+}
+
 // TestNewStore_FilePragmas verifies that the DSN pragmas are actually
 // applied by modernc.org/sqlite (the go-sqlite3 "_journal_mode=WAL" syntax
 // was silently ignored).

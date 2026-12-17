@@ -719,6 +719,17 @@ func (h *SystemHandler) ListRoles(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// PermissionCatalog exposes the business labels for existing RBAC rules.
+// The catalog is code-owned and never grants access on its own.
+// GET /api/v1/system/permission-catalog
+func (h *SystemHandler) PermissionCatalog(w http.ResponseWriter, r *http.Request) {
+	items := rbac.PermissionCatalog()
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"resource": items,
+		"meta":     map[string]interface{}{"count": len(items)},
+	})
+}
+
 // CreateRole creates a new role.
 // POST /api/v1/system/role
 func (h *SystemHandler) CreateRole(w http.ResponseWriter, r *http.Request) {
@@ -744,25 +755,14 @@ func (h *SystemHandler) CreateRole(w http.ResponseWriter, r *http.Request) {
 		role.Access = []model.RoleAccess{}
 	}
 
-	if err := h.store.CreateRole(r.Context(), &role); err != nil {
+	principal := rbac.PrincipalFromContext(r.Context())
+	actorID := int64(0)
+	if principal != nil && principal.Type == rbac.PrincipalAdmin && principal.IsAdmin {
+		actorID = principal.AdminID
+	}
+	if err := h.store.CreateRoleWithAccess(r.Context(), &role, actorID); err != nil {
 		writeError(w, http.StatusInternalServerError, "Failed to create role: "+err.Error())
 		return
-	}
-
-	// If access rules were provided, set them, then reload the stored rules
-	// so the response reflects what was persisted (assigned ids, "" patterns
-	// normalized to "*", default filter_op) rather than the raw request.
-	if len(role.Access) > 0 {
-		if err := h.store.SetRoleAccess(r.Context(), role.ID, role.Access); err != nil {
-			writeError(w, http.StatusInternalServerError, "Failed to set role access: "+err.Error())
-			return
-		}
-		access, err := h.store.GetRoleAccess(r.Context(), role.ID)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "Failed to load role access: "+err.Error())
-			return
-		}
-		role.Access = access
 	}
 
 	writeJSON(w, http.StatusCreated, roleToMap(&role))
@@ -812,10 +812,11 @@ func (h *SystemHandler) UpdateRole(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var updates struct {
-		Name        string             `json:"name"`
-		Description *string            `json:"description"`
-		IsActive    *bool              `json:"is_active"`
-		Access      []model.RoleAccess `json:"access"`
+		Name        string              `json:"name"`
+		Description *string             `json:"description"`
+		IsActive    *bool               `json:"is_active"`
+		Revision    *int64              `json:"revision"`
+		Access      *[]model.RoleAccess `json:"access"`
 	}
 	if err := readJSON(r, &updates); err != nil {
 		writeError(w, http.StatusBadRequest, "Invalid request body: "+err.Error())
@@ -840,26 +841,34 @@ func (h *SystemHandler) UpdateRole(w http.ResponseWriter, r *http.Request) {
 		existing.IsActive = *updates.IsActive
 	}
 
-	if err := h.store.UpdateRole(r.Context(), existing); err != nil {
+	expectedRevision := existing.Revision
+	if updates.Revision != nil {
+		if *updates.Revision <= 0 {
+			writeError(w, http.StatusBadRequest, "revision must be a positive integer")
+			return
+		}
+		expectedRevision = *updates.Revision
+	}
+	var access []model.RoleAccess
+	if updates.Access != nil {
+		access = *updates.Access
+	}
+	principal := rbac.PrincipalFromContext(r.Context())
+	actorID := int64(0)
+	if principal != nil && principal.Type == rbac.PrincipalAdmin && principal.IsAdmin {
+		actorID = principal.AdminID
+	}
+	if err := h.store.UpdateRoleConfiguration(r.Context(), existing, access, updates.Access != nil, expectedRevision, actorID); err != nil {
+		if errors.Is(err, config.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "Role not found: "+idStr)
+			return
+		}
+		if errors.Is(err, config.ErrRoleRevisionConflict) {
+			writeError(w, http.StatusConflict, "Role was changed by another administrator; reload it before saving", map[string]interface{}{"role_id": id})
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "Failed to update role: "+err.Error())
 		return
-	}
-
-	// If access rules were provided, replace them, then reload the stored
-	// rules so the response carries the persisted form (assigned ids, ""
-	// patterns normalized to "*", default filter_op) rather than the raw
-	// request slice.
-	if updates.Access != nil {
-		if err := h.store.SetRoleAccess(r.Context(), id, updates.Access); err != nil {
-			writeError(w, http.StatusInternalServerError, "Failed to update role access: "+err.Error())
-			return
-		}
-		access, err := h.store.GetRoleAccess(r.Context(), id)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "Failed to load role access: "+err.Error())
-			return
-		}
-		existing.Access = access
 	}
 
 	writeJSON(w, http.StatusOK, roleToMap(existing))
@@ -1108,12 +1117,14 @@ func (h *SystemHandler) CreateAPIKey(w http.ResponseWriter, r *http.Request) {
 }
 
 type updateAPIKeyRequest struct {
-	Label       *string `json:"label"`
-	Description *string `json:"description"`
+	Label          *string `json:"label"`
+	Description    *string `json:"description"`
+	RoleID         *int64  `json:"role_id"`
+	ExpectedRoleID *int64  `json:"expected_role_id"`
 }
 
-// UpdateAPIKey changes the administrator-facing name and description only.
-// The key material, role, expiry and active state are kept as stored.
+// UpdateAPIKey changes the administrator-facing name/description and/or role.
+// Credential material, expiry and active state are kept as stored.
 // PUT /api/v1/system/api-key/{keyId}
 func (h *SystemHandler) UpdateAPIKey(w http.ResponseWriter, r *http.Request) {
 	idStr := chi.URLParam(r, "keyId")
@@ -1127,36 +1138,62 @@ func (h *SystemHandler) UpdateAPIKey(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Invalid request body: "+err.Error())
 		return
 	}
-	if req.Label == nil && req.Description == nil {
-		writeError(w, http.StatusBadRequest, "Provide a key name or description")
+	if req.Label == nil && req.Description == nil && req.RoleID == nil {
+		writeError(w, http.StatusBadRequest, "Provide a key name, description, or role_id")
 		return
 	}
-	key, err := h.store.GetAPIKeyByID(r.Context(), id)
-	if err != nil {
-		if errors.Is(err, config.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "API key not found: "+idStr)
+	if req.RoleID != nil {
+		if *req.RoleID <= 0 {
+			writeError(w, http.StatusBadRequest, "role_id must be a positive integer")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "Failed to get API key")
+		if _, err := h.store.GetRole(r.Context(), *req.RoleID); err != nil {
+			if errors.Is(err, config.ErrNotFound) {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("Role not found: %d", *req.RoleID))
+				return
+			}
+			writeError(w, http.StatusInternalServerError, "Failed to validate role: "+err.Error())
+			return
+		}
+	}
+	if req.ExpectedRoleID != nil && req.RoleID == nil {
+		writeError(w, http.StatusBadRequest, "expected_role_id requires role_id")
 		return
 	}
+	var label, description *string
 	if req.Label != nil {
-		key.Label, err = normalizeAPIKeyLabel(*req.Label)
+		value, err := normalizeAPIKeyLabel(*req.Label)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		label = &value
 	}
 	if req.Description != nil {
-		key.Description, err = normalizeAdminDescription(*req.Description)
+		value, err := normalizeAdminDescription(*req.Description)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		description = &value
 	}
-	if err := h.store.UpdateAPIKeyDetails(r.Context(), key); err != nil {
+	principal := rbac.PrincipalFromContext(r.Context())
+	actorID := int64(0)
+	if principal != nil && principal.Type == rbac.PrincipalAdmin && principal.IsAdmin {
+		actorID = principal.AdminID
+	}
+	key, err := h.store.UpdateAPIKeyAdminFields(r.Context(), id, label, description, req.RoleID, req.ExpectedRoleID, actorID)
+	if err != nil {
 		if errors.Is(err, config.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "API key not found: "+idStr)
+			if req.RoleID != nil {
+				writeError(w, http.StatusConflict, "API key or target role changed before the update")
+			} else {
+				writeError(w, http.StatusNotFound, "API key not found: "+idStr)
+			}
+			return
+		}
+		if errors.Is(err, config.ErrAPIKeyRoleConflict) {
+			writeError(w, http.StatusConflict, "API key role was changed by another administrator; reload it before saving", map[string]interface{}{"key_id": id})
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "Failed to update API key")
@@ -1357,6 +1394,7 @@ func roleToMap(role *model.Role) map[string]interface{} {
 		"description": role.Description,
 		"is_active":   role.IsActive,
 		"access":      role.Access,
+		"revision":    role.Revision,
 		"created_at":  role.CreatedAt,
 		"updated_at":  role.UpdatedAt,
 	}

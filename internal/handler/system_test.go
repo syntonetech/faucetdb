@@ -510,6 +510,32 @@ func TestRoleCRUD(t *testing.T) {
 	assertStatus(t, rr, http.StatusNotFound)
 }
 
+func TestPermissionCatalogEndpoint(t *testing.T) {
+	env := newTestEnv(t)
+	rr := env.do(t, "GET", "/api/v1/system/permission-catalog", nil)
+	assertStatus(t, rr, http.StatusOK)
+	var response struct {
+		Resource []map[string]interface{} `json:"resource"`
+	}
+	decodeJSON(t, rr, &response)
+	if len(response.Resource) == 0 {
+		t.Fatal("permission catalog is empty")
+	}
+	var knowledge map[string]interface{}
+	for _, item := range response.Resource {
+		if item["id"] == "knowledge.read" {
+			knowledge = item
+			break
+		}
+	}
+	if knowledge == nil || knowledge["grantable"] != true || knowledge["category"] != "knowledge" {
+		t.Fatalf("knowledge.read catalog entry missing or invalid: %+v", knowledge)
+	}
+	if knowledge["name_zh"] == "" || knowledge["name_en"] == "" || knowledge["description_zh"] == "" || knowledge["description_en"] == "" {
+		t.Fatalf("catalog entry must include bilingual names and descriptions: %+v", knowledge)
+	}
+}
+
 func TestCreateRole_MissingName(t *testing.T) {
 	env := newTestEnv(t)
 
@@ -601,6 +627,37 @@ func TestUpdateRole_WithAccessRules(t *testing.T) {
 	if len(access) != 2 {
 		t.Errorf("access count = %d, want 2", len(access))
 	}
+}
+
+func TestUpdateRole_RejectsStaleRevisionAndAuditsAtomicChange(t *testing.T) {
+	env := newTestEnv(t)
+	role := env.seedRole(t, "concurrent-editor")
+	path := fmt.Sprintf("/api/v1/system/role/%d", role.ID)
+
+	first := env.doAsAdmin(t, "PUT", path, toJSON(t, map[string]interface{}{
+		"revision": role.Revision,
+		"access":   []map[string]interface{}{{"service_name": "erp", "component": "_table/customers", "verb_mask": model.VerbGet}},
+	}), 73)
+	assertStatus(t, first, http.StatusOK)
+	var updated map[string]interface{}
+	decodeJSON(t, first, &updated)
+	if updated["revision"] != float64(role.Revision+1) {
+		t.Fatalf("updated revision = %v, want %d", updated["revision"], role.Revision+1)
+	}
+
+	stale := env.doAsAdmin(t, "PUT", path, toJSON(t, map[string]interface{}{
+		"revision": role.Revision,
+		"access":   []map[string]interface{}{{"service_name": "erp", "component": "_table/orders", "verb_mask": model.VerbGet}},
+	}), 74)
+	assertStatus(t, stale, http.StatusConflict)
+	stored, err := env.store.GetRole(t.Context(), role.ID)
+	if err != nil {
+		t.Fatalf("GetRole after stale update: %v", err)
+	}
+	if stored.Revision != role.Revision+1 || len(stored.Access) != 1 || stored.Access[0].Component != "_table/customers" {
+		t.Fatalf("stale editor overwrote committed role policy: %+v", stored)
+	}
+
 }
 
 // accessRules extracts the "access" array from a decoded role response.
@@ -1119,6 +1176,56 @@ func TestAPIKeyCRUD(t *testing.T) {
 	}
 	if stored.IsActive || stored.Label != renamed || stored.Description != "已撤销密钥的说明" {
 		t.Errorf("revoked key edit changed status or metadata unexpectedly: %+v", stored)
+	}
+}
+
+func TestUpdateAPIKeyRole_PreservesSecretStateAndAuditsWithoutKeyMaterial(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := t.Context()
+	oldRole := env.seedRole(t, "key-old-role")
+	newRole := env.seedRole(t, "key-new-role")
+	rawKey := "faucet_role_change_preserves_original_key_001"
+	expiry := time.Now().UTC().Add(48 * time.Hour).Truncate(time.Second)
+	key := &model.APIKey{KeyHash: config.HashAPIKey(rawKey), KeyPrefix: rawKey[:15], Label: "Production client", Description: "finance", RoleID: oldRole.ID, IsActive: true, ExpiresAt: &expiry}
+	if err := env.store.CreateAPIKey(ctx, key); err != nil {
+		t.Fatalf("CreateAPIKey: %v", err)
+	}
+	createdAt := key.CreatedAt
+	path := fmt.Sprintf("/api/v1/system/api-key/%d", key.ID)
+	body := map[string]interface{}{"role_id": newRole.ID, "expected_role_id": oldRole.ID, "label": "Production client renamed"}
+	updated := env.doAsAdmin(t, "PUT", path, toJSON(t, body), 81)
+	assertStatus(t, updated, http.StatusOK)
+	var response map[string]interface{}
+	decodeJSON(t, updated, &response)
+	if response["role_id"] != float64(newRole.ID) {
+		t.Fatalf("response role_id = %v, want %d", response["role_id"], newRole.ID)
+	}
+	if _, ok := response["api_key"]; ok {
+		t.Fatal("role update response exposed API key material")
+	}
+	stored, err := env.store.GetAPIKeyByHash(ctx, config.HashAPIKey(rawKey))
+	if err != nil {
+		t.Fatalf("GetAPIKeyByHash after role change: %v", err)
+	}
+	if stored.ID != key.ID || stored.KeyHash != key.KeyHash || stored.RoleID != newRole.ID || !stored.IsActive || stored.ExpiresAt == nil || !stored.ExpiresAt.Equal(expiry) || !stored.CreatedAt.Equal(createdAt) {
+		t.Fatalf("role edit changed key identity/state: %+v", stored)
+	}
+	if strings.Contains(updated.Body.String(), rawKey) || strings.Contains(updated.Body.String(), key.KeyHash) {
+		t.Fatal("role update response contained key plaintext or hash")
+	}
+
+	if err := env.store.RevokeAPIKey(ctx, key.ID); err != nil {
+		t.Fatalf("RevokeAPIKey: %v", err)
+	}
+	secondBody := map[string]interface{}{"role_id": oldRole.ID, "expected_role_id": newRole.ID}
+	second := env.doAsAdmin(t, "PUT", path, toJSON(t, secondBody), 81)
+	assertStatus(t, second, http.StatusOK)
+	stored, err = env.store.GetAPIKeyByHash(ctx, config.HashAPIKey(rawKey))
+	if err != nil {
+		t.Fatalf("GetAPIKeyByHash after revoked-key role change: %v", err)
+	}
+	if stored.IsActive || stored.RoleID != oldRole.ID {
+		t.Fatalf("changing a revoked key role changed revoked state: %+v", stored)
 	}
 }
 

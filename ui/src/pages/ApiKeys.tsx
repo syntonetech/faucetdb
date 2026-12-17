@@ -401,6 +401,7 @@ export function ApiKeys() {
       />
       <EditKeyModal
         keyRecord={editingKey}
+        roles={roles}
         onClose={() => setEditingKey(null)}
         onSaved={() => {
           setEditingKey(null);
@@ -653,24 +654,28 @@ function CreateKeyModal({ open, initialRoleId, roles, services, onClose, onCreat
   );
 }
 
-function EditKeyModal({ keyRecord, onClose, onSaved }: {
+function EditKeyModal({ keyRecord, roles, onClose, onSaved }: {
   keyRecord: ApiKey | null;
+  roles: Role[] | null;
   onClose: () => void;
   onSaved: () => void;
 }) {
   const { t } = useI18n();
   const [label, setLabel] = useState('');
   const [description, setDescription] = useState('');
+  const [roleId, setRoleId] = useState('');
   const [labelError, setLabelError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const labelId = useId('edit-key-label');
   const descriptionId = useId('edit-key-description');
+  const roleIdInput = useId('edit-key-role');
 
   useEffect(() => {
     if (!keyRecord) return;
     setLabel(keyRecord.label || '');
     setDescription(keyRecord.description || '');
+    setRoleId(String(keyRecord.role_id));
     setLabelError(null);
     setSaveError(null);
   }, [keyRecord?.id]);
@@ -681,18 +686,37 @@ function EditKeyModal({ keyRecord, onClose, onSaved }: {
       setLabelError(t('apiKeys.nameRequired'));
       return;
     }
+    const nextRoleId = Number(roleId);
+    if (!Number.isFinite(nextRoleId) || nextRoleId <= 0) {
+      setSaveError(t('apiKeys.roleRequired'));
+      return;
+    }
+    const changedRole = nextRoleId !== keyRecord.role_id;
+    if (changedRole) {
+      const oldName = roles?.find((role) => role.id === keyRecord.role_id)?.name || String(keyRecord.role_id);
+      const newName = roles?.find((role) => role.id === nextRoleId)?.name || String(nextRoleId);
+      const accepted = await confirm({
+        title: t('apiKeys.roleChangeConfirmTitle'),
+        body: t('apiKeys.roleChangeConfirmBody', { before: oldName, after: newName }),
+        confirmLabel: t('apiKeys.roleChangeConfirmAction'),
+        danger: true,
+      });
+      if (!accepted) return;
+    }
     setLabelError(null);
     setSaving(true);
     setSaveError(null);
     try {
       await apiFetch<ApiKey>(`/api/v1/system/api-key/${keyRecord.id}`, {
         method: 'PUT',
-        body: { label: label.trim(), description: description.trim() },
+        body: changedRole
+          ? { label: label.trim(), description: description.trim(), role_id: nextRoleId, expected_role_id: keyRecord.role_id }
+          : { label: label.trim(), description: description.trim() },
       });
       toast(t('apiKeys.updated', { name: label.trim() }));
       onSaved();
     } catch (err) {
-      setSaveError(errorMessage(err, t('apiKeys.updateFailed')));
+      setSaveError(err instanceof ApiError && err.status === 409 ? t('apiKeys.roleChangeConflict') : errorMessage(err, t('apiKeys.updateFailed')));
     } finally {
       setSaving(false);
     }
@@ -718,6 +742,15 @@ function EditKeyModal({ keyRecord, onClose, onSaved }: {
         <Field label={t('apiKeys.descriptionField')} htmlFor={descriptionId} hint={t('apiKeys.descriptionHelp')}>
           <Textarea id={descriptionId} value={description} onValue={setDescription} placeholder={t('apiKeys.descriptionPlaceholder')} rows={3} maxLength={500} />
         </Field>
+        <Field label={t('apiKeys.role')} htmlFor={roleIdInput} hint={t('apiKeys.roleChangeHelp')}>
+          {roles === null ? <Skeleton class="h-9 w-full" /> : <Select
+            id={roleIdInput}
+            value={roleId}
+            onValue={setRoleId}
+            options={(roles || []).map((role) => ({ value: String(role.id), label: role.is_active ? role.name : t('apiKeys.inactiveRoleOption', { name: role.name }) }))}
+          />}
+        </Field>
+        {keyRecord && !keyRecord.is_active && <Notice tone="warn">{t('apiKeys.revokedRoleEditHelp')}</Notice>}
       </form>
     </Modal>
   );

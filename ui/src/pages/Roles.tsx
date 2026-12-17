@@ -24,6 +24,8 @@ import { useI18n } from '../i18n/provider';
 import type { TranslationFunction } from '../i18n';
 import { buildTemplateAccess } from '../lib/role-templates';
 import type { PermissionTemplate } from '../lib/role-templates';
+import { PermissionMatrix } from '../components/PermissionMatrix';
+import type { PermissionDefinition } from '../components/PermissionMatrix';
 
 /* ------------------------------------------------------------------ Model */
 
@@ -68,6 +70,7 @@ interface Role {
   access: RoleAccess[] | null;
   created_at?: string;
   updated_at?: string;
+  revision: number;
 }
 
 interface KeyRecord {
@@ -285,14 +288,19 @@ export function Roles() {
   const [keys, setKeys] = useState<KeyRecord[]>([]);
   const [services, setServices] = useState<ServiceRecord[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [editor, setEditor] = useState<{ open: boolean; role?: Role | null; template?: TemplateKind }>({ open: false });
+  const [editor, setEditor] = useState<{ open: boolean; role?: Role | null; copyFrom?: Role; template?: TemplateKind }>({ open: false });
   const [flash, setFlash] = useState<number | null>(null);
+  const [catalog, setCatalog] = useState<PermissionDefinition[]>([]);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
 
   useEffect(() => {
     load();
     apiFetch('/api/v1/system/service')
       .then((res) => setServices(res.resource || []))
       .catch(() => setServices([]));
+    apiFetch<{ resource: PermissionDefinition[] }>('/api/v1/system/permission-catalog')
+      .then((res) => { setCatalog(res.resource || []); setCatalogError(null); })
+      .catch((err) => setCatalogError(errorMessage(err)));
   }, []);
 
   async function load() {
@@ -320,6 +328,10 @@ export function Roles() {
 
   function configureTemplate(template: TemplateKind) {
     setEditor({ open: true, template });
+  }
+
+  function copyRole(role: Role) {
+    setEditor({ open: true, copyFrom: role });
   }
 
   async function deactivate(role: Role) {
@@ -462,7 +474,7 @@ export function Roles() {
                       )}
                     </div>
                     <p class="mt-2 text-sm text-fg-muted">
-                      {active === 0 ? (
+                      {(!counts || counts.total === 0) ? (
                         <>
                           {t('roles.noActiveKeys')} {' '}
                           <a class="link" href={`/api-keys?new=1&role=${role.id}`}>
@@ -471,7 +483,7 @@ export function Roles() {
                         </>
                       ) : (
                         <a class="link" href="/api-keys">
-                          {t('roles.usedBy', { count: active })}
+                          {t('roles.keyCount', { active, total: counts.total })}
                         </a>
                       )}
                     </p>
@@ -479,6 +491,9 @@ export function Roles() {
                   <div class="flex items-center gap-1.5">
                     <Button size="sm" variant="ghost" icon="pencil" onClick={() => setEditor({ open: true, role })}>
                       {t('common.edit')}
+                    </Button>
+                    <Button size="sm" variant="ghost" onClick={() => copyRole(role)}>
+                      {t('roles.copyRole')}
                     </Button>
                     {role.is_active ? (
                       <Button size="sm" variant="ghost" onClick={() => deactivate(role)}>{t('roles.deactivateRole')}</Button>
@@ -496,9 +511,13 @@ export function Roles() {
       <RoleEditor
         open={editor.open}
         role={editor.role || null}
+        copyFrom={editor.copyFrom || null}
         initialTemplate={editor.template}
         roles={roles || []}
         services={services}
+        keyCounts={keyCounts}
+        catalog={catalog}
+        catalogError={catalogError}
         onClose={() => setEditor({ open: false })}
         onSaved={onSaved}
       />
@@ -517,11 +536,15 @@ function uniqueName(base: string, roles: Role[]): string {
 
 /* ---------------------------------------------------------------- Editor */
 
-function RoleEditor({ open, role, roles, services, initialTemplate, onClose, onSaved }: {
+function RoleEditor({ open, role, copyFrom, roles, services, keyCounts, catalog, catalogError, initialTemplate, onClose, onSaved }: {
   open: boolean;
   role: Role | null;
+  copyFrom: Role | null;
   roles: Role[];
   services: ServiceRecord[];
+  keyCounts: Map<number, { active: number; total: number }>;
+  catalog: PermissionDefinition[];
+  catalogError: string | null;
   initialTemplate?: TemplateKind;
   onClose: () => void;
   onSaved: (role: Role, created: boolean) => void;
@@ -538,6 +561,7 @@ function RoleEditor({ open, role, roles, services, initialTemplate, onClose, onS
   const [templateServices, setTemplateServices] = useState<string[]>([]);
   const [templateSearch, setTemplateSearch] = useState('');
   const [templateError, setTemplateError] = useState<string | null>(null);
+  const [compareRoleId, setCompareRoleId] = useState('');
   const nameId = useId('role-name');
   const descId = useId('role-desc');
   const tableReq = useRef(new Set<string>());
@@ -551,17 +575,19 @@ function RoleEditor({ open, role, roles, services, initialTemplate, onClose, onS
     setTemplateServices(services.length === 1 ? [services[0].name] : []);
     setTemplateSearch('');
     setTemplateError(null);
-    if (role) {
+    setCompareRoleId('');
+    const sourceRole = role || copyFrom;
+    if (sourceRole) {
       setForm({
-        name: role.name,
-        description: role.description || '',
-        is_active: role.is_active,
-        rules: (role.access || []).map((a) => ruleFromAccess(a, serviceNames)),
+        name: copyFrom && !role ? uniqueName(`${copyFrom.name} ${t('roles.copySuffix')}`, roles) : sourceRole.name,
+        description: sourceRole.description || '',
+        is_active: role ? role.is_active : sourceRole.is_active,
+        rules: (sourceRole.access || []).map((a) => ruleFromAccess(a, serviceNames)),
       });
     } else {
       setForm({ name: '', description: '', is_active: true, rules: [newRule(serviceNames.length === 1 ? serviceNames[0] : '*')] });
     }
-  }, [open, role, initialTemplate]);
+  }, [open, role, copyFrom, initialTemplate]);
 
   // Fetch table names for each concrete database used in a rule, once.
   useEffect(() => {
@@ -616,8 +642,65 @@ function RoleEditor({ open, role, roles, services, initialTemplate, onClose, onS
     return !e.name && !e.rules;
   }
 
+  const currentAccess = role?.access || [];
+  const proposedAccess = form.rules.map(ruleToAccess);
+  const ruleKey = (rule: RoleAccess) => JSON.stringify({
+    service_name: rule.service_name,
+    component: rule.component,
+    verb_mask: rule.verb_mask,
+    requestor_mask: rule.requestor_mask ?? 1,
+    filters: rule.filters || [],
+    filter_op: rule.filter_op || 'AND',
+  });
+  const currentKeys = new Set(currentAccess.map(ruleKey));
+  const proposedKeys = new Set(proposedAccess.map(ruleKey));
+  const addedRules = proposedAccess.filter((rule) => !currentKeys.has(ruleKey(rule)));
+  const removedRules = currentAccess.filter((rule) => !proposedKeys.has(ruleKey(rule)));
+  const activeStateChanged = !!role && role.is_active !== form.is_active;
+  const rightsExpanded = addedRules.length > 0 || (!!role && !role.is_active && form.is_active);
+  const rightsReduced = removedRules.length > 0 || (!!role && role.is_active && !form.is_active);
+  const changedRules = [...addedRules, ...removedRules, ...(activeStateChanged ? currentAccess : [])];
+  const affectedServices = [...new Set(changedRules.map((rule) => rule.service_name))];
+  const affectedTools = [...new Set(catalog.filter((permission) => permission.mcp_tools.length > 0 &&
+    changedRules.some((changed) => permission.rules.some((mapped) =>
+      changed.component === '*' || changed.component === mapped.component ||
+      (mapped.component.endsWith('*') && changed.component.startsWith(mapped.component.slice(0, -1))) ||
+      (changed.component.endsWith('*') && mapped.component.startsWith(changed.component.slice(0, -1))),
+    )),
+  ).flatMap((permission) => permission.mcp_tools))];
+  const associatedKeyCount = role ? keyCounts.get(role.id)?.total || 0 : 0;
+  const comparisonRole = roles.find((item) => String(item.id) === compareRoleId);
+  const comparisonRules = comparisonRole?.access || [];
+  const comparisonKeys = new Set(comparisonRules.map(ruleKey));
+  const compareAdded = proposedAccess.filter((rule) => !comparisonKeys.has(ruleKey(rule)));
+  const compareRemoved = comparisonRules.filter((rule) => !proposedKeys.has(ruleKey(rule)));
+
+  function describeRule(rule: RoleAccess) {
+    const verbs = VERBS.filter((verb) => rule.verb_mask & verb.bit).map((verb) => verb.method).join(',');
+    return `${rule.service_name} / ${rule.component} · ${verbs || rule.verb_mask}`;
+  }
+
   async function save() {
     if (!validate()) return;
+    if (role && (changedRules.length > 0 || activeStateChanged)) {
+      const direction = rightsExpanded && rightsReduced
+        ? t('roles.permissionChangeMixed')
+        : rightsExpanded
+          ? t('roles.permissionExpansion')
+          : t('roles.permissionReduction');
+      const accepted = await confirm({
+        title: t('roles.permissionChangeConfirmTitle'),
+        body: `${t('roles.permissionChangeConfirmBody', {
+          added: addedRules.length,
+          removed: removedRules.length,
+          keys: associatedKeyCount,
+          sources: affectedServices.join(', ') || t('roles.impactNone'),
+        })} ${direction}`,
+        confirmLabel: t('roles.permissionChangeConfirmAction'),
+        danger: rightsExpanded,
+      });
+      if (!accepted) return;
+    }
     setSaving(true);
     setSaveError(null);
     const access = form.rules.map(ruleToAccess);
@@ -627,7 +710,7 @@ function RoleEditor({ open, role, roles, services, initialTemplate, onClose, onS
       if (role) {
         saved = await apiFetch<Role>(`/api/v1/system/role/${role.id}`, {
           method: 'PUT',
-          body: { name, description: form.description.trim(), is_active: form.is_active, access },
+          body: { name, description: form.description.trim(), is_active: form.is_active, access, revision: role.revision },
         });
       } else {
         saved = await apiFetch<Role>('/api/v1/system/role', {
@@ -641,7 +724,7 @@ function RoleEditor({ open, role, roles, services, initialTemplate, onClose, onS
       }
       onSaved(saved, !role);
     } catch (err) {
-      const msg = errorMessage(err, t('roles.saveFailed'));
+      const msg = err instanceof ApiError && err.status === 409 ? t('roles.staleRole') : errorMessage(err, t('roles.saveFailed'));
       setSaveError(/unique/i.test(msg) ? t('roles.nameTaken', { name }) : msg);
     } finally {
       setSaving(false);
@@ -654,7 +737,7 @@ function RoleEditor({ open, role, roles, services, initialTemplate, onClose, onS
     <Drawer
       open={open}
       onClose={onClose}
-      title={role ? t('roles.editTitle', { name: role.name }) : t('roles.createRole')}
+      title={role ? t('roles.editTitle', { name: role.name }) : copyFrom ? t('roles.copyTitle', { name: copyFrom.name }) : t('roles.createRole')}
       description={t('roles.editorDescription')}
       width="max-w-[680px]"
       footer={
@@ -692,6 +775,21 @@ function RoleEditor({ open, role, roles, services, initialTemplate, onClose, onS
           label={t('roles.active')}
           description={t('roles.activeHelp')}
         />
+        {role && role.is_active !== form.is_active && <Notice tone="warn">{t('roles.statusImpactChange')}</Notice>}
+
+        {copyFrom && !role && <Notice tone="info">{t('roles.copyHelp')}</Notice>}
+
+        {role && <section class="rounded-[8px] border border-line bg-panel-2/30 p-3 text-sm" aria-live="polite">
+          <h3 class="font-semibold text-fg">{t('roles.impactTitle')}</h3>
+          <p class="mt-1 text-fg-muted">{t('roles.impactKeyCount', { count: associatedKeyCount })}</p>
+          <p class="mt-1 text-fg-muted">{t('roles.impactRuleCounts', { added: addedRules.length, removed: removedRules.length })}</p>
+          <p class="mt-1 text-fg-muted">{t('roles.impactSources', { sources: affectedServices.join(', ') || t('roles.impactNone') })}</p>
+          <p class="mt-1 text-fg-muted">{t('roles.impactMCP', { tools: affectedTools.join(', ') || t('roles.impactNone') })}</p>
+          {changedRules.length > 0 && <div class="mt-2 grid gap-2 sm:grid-cols-2">
+            <div><p class="font-medium text-ok">{t('roles.impactAdded')}</p>{addedRules.map((rule, index) => <code key={`a${index}`} class="block break-all text-xs text-fg-muted">{describeRule(rule)}</code>)}</div>
+            <div><p class="font-medium text-warn">{t('roles.impactRemoved')}</p>{removedRules.map((rule, index) => <code key={`r${index}`} class="block break-all text-xs text-fg-muted">{describeRule(rule)}</code>)}</div>
+          </div>}
+        </section>}
 
         <section class="flex flex-col gap-3 rounded-[8px] border border-line bg-panel-2/40 p-4" aria-labelledby={`${nameId}-template`}>
           <div>
@@ -724,7 +822,28 @@ function RoleEditor({ open, role, roles, services, initialTemplate, onClose, onS
           <div><Button size="sm" variant="secondary" onClick={applyTemplate}>{t('roles.applyTemplateAction')}</Button></div>
         </section>
 
-        <section class="flex flex-col gap-3 pt-4 border-t border-line" aria-labelledby={`${nameId}-rules`}>
+        {catalogError ? <Notice tone="warn" title={t('roles.permissionCatalogUnavailable')}>{catalogError} {t('roles.permissionCatalogFallback')}</Notice> : catalog.length > 0 ? (
+          <PermissionMatrix
+            services={services}
+            catalog={catalog}
+            access={form.rules.map(ruleToAccess)}
+            onChange={(rules) => setForm((current) => ({ ...current, rules: rules.map((rule) => ruleFromAccess(rule, serviceNames)) }))}
+          />
+        ) : <p class="text-xs text-fg-muted">{t('roles.permissionCatalogLoading')}</p>}
+
+        {roles.length > 1 && <section class="rounded-[8px] border border-line p-3">
+          <Field label={t('roles.compareRole')}>
+            <Select value={compareRoleId} onValue={setCompareRoleId} options={[{ value: '', label: t('roles.compareChoose') }, ...roles.filter((item) => item.id !== role?.id).map((item) => ({ value: String(item.id), label: item.name }))]} />
+          </Field>
+          {comparisonRole && <div class="mt-2 grid gap-2 sm:grid-cols-2 text-xs">
+            <div><p class="font-medium text-ok">{t('roles.compareOnlyThis', { name: role?.name || form.name || t('roles.createRole') })} ({compareAdded.length})</p>{compareAdded.map((rule, index) => <code key={`ca${index}`} class="block break-all text-fg-muted">{describeRule(rule)}</code>)}</div>
+            <div><p class="font-medium text-warn">{t('roles.compareOnlyOther', { name: comparisonRole.name })} ({compareRemoved.length})</p>{compareRemoved.map((rule, index) => <code key={`cr${index}`} class="block break-all text-fg-muted">{describeRule(rule)}</code>)}</div>
+          </div>}
+        </section>}
+
+        <details class="pt-4 border-t border-line" open={!!catalogError}>
+        <summary class="cursor-pointer py-2 text-sm font-semibold text-fg">{t('roles.rawRuleDetails', { count: form.rules.length })}</summary>
+        <section class="flex flex-col gap-3 pt-2" aria-labelledby={`${nameId}-rules`}>
           <div class="flex items-start justify-between gap-4">
             <div>
               <h3 id={`${nameId}-rules`} class="text-base font-semibold text-fg">{t('roles.accessRules')}</h3>
@@ -760,11 +879,12 @@ function RoleEditor({ open, role, roles, services, initialTemplate, onClose, onS
 
           <PatternHelp />
         </section>
+        </details>
 
-        <section class="pt-4 border-t border-line">
-          <h3 class="text-base font-semibold text-fg">{t('roles.previewTitle')}</h3>
+        <details class="pt-3 border-t border-line">
+          <summary class="cursor-pointer text-sm font-semibold text-fg">{t('roles.previewTitle')}</summary>
           <Preview form={form} t={t} />
-        </section>
+        </details>
 
         {/* Lets Enter in a text field submit the form. */}
         <button type="submit" class="hidden" tabIndex={-1} aria-hidden="true" />

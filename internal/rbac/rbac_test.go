@@ -693,6 +693,131 @@ func TestEnforcerRole(t *testing.T) {
 	})
 }
 
+func TestPermissionCatalogUsesExistingScopedRules(t *testing.T) {
+	catalog := PermissionCatalog()
+	byID := make(map[string]PermissionDefinition, len(catalog))
+	for _, item := range catalog {
+		byID[item.ID] = item
+	}
+	for _, id := range []string{"datasource.info", "schema.read", "data.read", "knowledge.read", "data.insert", "data.update", "data.delete", "schema.change", "sql.execute", "admin.config"} {
+		if _, ok := byID[id]; !ok {
+			t.Errorf("catalog is missing stable permission ID %q", id)
+		}
+	}
+	for _, item := range catalog {
+		for _, rule := range item.Rules {
+			if rule.Component == "*" || rule.Component == "" {
+				t.Errorf("%s maps to a global component rule", item.ID)
+			}
+		}
+	}
+	if byID["datasource.info"].Grantable || !byID["datasource.info"].Derived {
+		t.Errorf("data-source visibility must remain derived, got %+v", byID["datasource.info"])
+	}
+	if byID["admin.config"].Grantable {
+		t.Fatal("administrator configuration must not be grantable to ordinary roles")
+	}
+	knowledgeRules := map[string]int{}
+	for _, rule := range byID["knowledge.read"].Rules {
+		knowledgeRules[rule.Component] = rule.VerbMask
+	}
+	if knowledgeRules["_knowledge"] != model.VerbGet || knowledgeRules["_knowledge/*"] != model.VerbGet || knowledgeRules["_schema/*"] != model.VerbGet {
+		t.Fatalf("knowledge mapping lost strict collection/object requirements: %v", knowledgeRules)
+	}
+	if byID["sql.execute"].Rules[0].VerbMask != model.VerbAll {
+		t.Fatalf("raw SQL must retain its all-verbs requirement: %+v", byID["sql.execute"].Rules)
+	}
+}
+
+func TestEnforcerUsesCurrentAPIKeyRoleOnEveryCheck(t *testing.T) {
+	ctx := context.Background()
+	store, err := config.NewStore("")
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer store.Close()
+
+	roleA := &model.Role{Name: "role-a", IsActive: true}
+	roleB := &model.Role{Name: "role-b", IsActive: true}
+	if err := store.CreateRoleWithAccess(ctx, roleA, 42); err != nil {
+		t.Fatalf("CreateRoleWithAccess(role-a): %v", err)
+	}
+	roleA.Access = []model.RoleAccess{{ServiceName: "erp", Component: "_table/customers", VerbMask: model.VerbGet}}
+	if err := store.SetRoleAccess(ctx, roleA.ID, roleA.Access); err != nil {
+		t.Fatalf("SetRoleAccess(role-a): %v", err)
+	}
+	roleB.Access = []model.RoleAccess{{ServiceName: "erp", Component: "_table/orders", VerbMask: model.VerbGet}}
+	if err := store.CreateRoleWithAccess(ctx, roleB, 42); err != nil {
+		t.Fatalf("CreateRoleWithAccess(role-b): %v", err)
+	}
+	rawKey := "faucet_role_refresh_test_00000001"
+	key := &model.APIKey{KeyHash: config.HashAPIKey(rawKey), KeyPrefix: rawKey[:8], RoleID: roleA.ID, IsActive: true}
+	if err := store.CreateAPIKey(ctx, key); err != nil {
+		t.Fatalf("CreateAPIKey: %v", err)
+	}
+	enforcer := NewEnforcer(store)
+	principal := &Principal{Type: PrincipalAPIKey, KeyID: key.ID, RoleID: roleA.ID, ResolveCurrentAPIKey: true}
+	if err := enforcer.Authorize(ctx, principal, "erp", "_table/customers", model.VerbGet); err != nil {
+		t.Fatalf("initial role permission should allow customers: %v", err)
+	}
+	newRoleID, expectedRoleID := roleB.ID, roleA.ID
+	if _, err := store.UpdateAPIKeyAdminFields(ctx, key.ID, nil, nil, &newRoleID, &expectedRoleID, 42); err != nil {
+		t.Fatalf("UpdateAPIKeyAdminFields: %v", err)
+	}
+	if err := enforcer.Authorize(ctx, principal, "erp", "_table/customers", model.VerbGet); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("old role permission remained effective after reassignment: %v", err)
+	}
+	if err := enforcer.Authorize(ctx, principal, "erp", "_table/orders", model.VerbGet); err != nil {
+		t.Fatalf("new role permission did not take effect on the existing principal: %v", err)
+	}
+	if err := store.RevokeAPIKey(ctx, key.ID); err != nil {
+		t.Fatalf("RevokeAPIKey: %v", err)
+	}
+	if err := enforcer.Authorize(ctx, principal, "erp", "_table/orders", model.VerbGet); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("revoked key was authorized: %v", err)
+	}
+}
+
+func TestRolePolicyUpdateImmediatelyAffectsEveryKeyBoundToRole(t *testing.T) {
+	ctx := context.Background()
+	store, err := config.NewStore("")
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	defer store.Close()
+	role := &model.Role{Name: "shared-role", IsActive: true, Access: []model.RoleAccess{{ServiceName: "erp", Component: "_table/customers", VerbMask: model.VerbGet}}}
+	if err := store.CreateRoleWithAccess(ctx, role, 89); err != nil {
+		t.Fatalf("CreateRoleWithAccess: %v", err)
+	}
+	principals := make([]*Principal, 0, 2)
+	for _, raw := range []string{"faucet_shared_key_one_0000000001", "faucet_shared_key_two_0000000002"} {
+		key := &model.APIKey{KeyHash: config.HashAPIKey(raw), KeyPrefix: raw[:8], RoleID: role.ID, IsActive: true}
+		if err := store.CreateAPIKey(ctx, key); err != nil {
+			t.Fatalf("CreateAPIKey: %v", err)
+		}
+		principals = append(principals, &Principal{Type: PrincipalAPIKey, KeyID: key.ID, RoleID: role.ID, ResolveCurrentAPIKey: true})
+	}
+	enforcer := NewEnforcer(store)
+	for _, principal := range principals {
+		if err := enforcer.Authorize(ctx, principal, "erp", "_table/customers", model.VerbGet); err != nil {
+			t.Fatalf("initial permission denied for key %d: %v", principal.KeyID, err)
+		}
+	}
+	updated := &model.Role{ID: role.ID, Name: role.Name, Description: role.Description, IsActive: true}
+	access := []model.RoleAccess{{ServiceName: "erp", Component: "_table/orders", VerbMask: model.VerbGet}}
+	if err := store.UpdateRoleConfiguration(ctx, updated, access, true, role.Revision, 89); err != nil {
+		t.Fatalf("UpdateRoleConfiguration: %v", err)
+	}
+	for _, principal := range principals {
+		if err := enforcer.Authorize(ctx, principal, "erp", "_table/customers", model.VerbGet); !errors.Is(err, ErrForbidden) {
+			t.Errorf("old permission remained for key %d: %v", principal.KeyID, err)
+		}
+		if err := enforcer.Authorize(ctx, principal, "erp", "_table/orders", model.VerbGet); err != nil {
+			t.Errorf("new permission missing for key %d: %v", principal.KeyID, err)
+		}
+	}
+}
+
 func TestDenialFieldsAndContext(t *testing.T) {
 	loader := mapRoleLoader{
 		1: {ID: 1, Name: "reader", IsActive: true, Access: []model.RoleAccess{rule("*", "*", model.VerbGet)}},

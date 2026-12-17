@@ -10,6 +10,7 @@ type Role struct {
 	Description string       `json:"description" db:"description"`
 	IsActive    bool         `json:"is_active" db:"is_active"`
 	Access      []RoleAccess `json:"access"`
+	Revision    int64        `json:"revision" db:"revision"`
 	CreatedAt   time.Time    `json:"created_at" db:"created_at"`
 	UpdatedAt   time.Time    `json:"updated_at" db:"updated_at"`
 }

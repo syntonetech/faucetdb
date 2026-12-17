@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/faucetdb/faucet/internal/config"
 	"github.com/faucetdb/faucet/internal/model"
@@ -48,6 +49,11 @@ type Principal struct {
 	KeyID   int64
 	RoleID  int64
 	IsAdmin bool
+	// ResolveCurrentAPIKey is set by the production API-key authenticators.
+	// Hand-built principals used by integrations/tests can continue to carry a
+	// role snapshot, while authenticated API and MCP requests always resolve
+	// the current assignment and revocation state before each authorization.
+	ResolveCurrentAPIKey bool
 }
 
 type contextKey string
@@ -287,6 +293,13 @@ type RoleLoader interface {
 	GetRole(ctx context.Context, id int64) (*model.Role, error)
 }
 
+// APIKeyRoleLoader is implemented by config.Store. Production principals carry
+// a KeyID, so the enforcer can resolve the current role assignment on every
+// authorization check instead of trusting a request/session snapshot.
+type APIKeyRoleLoader interface {
+	GetAPIKeyByID(ctx context.Context, id int64) (*model.APIKey, error)
+}
+
 // Enforcer evaluates access decisions for principals.
 type Enforcer struct {
 	roles RoleLoader
@@ -307,12 +320,33 @@ func (e *Enforcer) Role(ctx context.Context, p *Principal) (*model.Role, error) 
 	if p.Type != PrincipalAPIKey {
 		return nil, &Denial{Reason: "Unsupported principal type"}
 	}
-	role, err := e.roles.GetRole(ctx, p.RoleID)
+	roleID := p.RoleID
+	if p.ResolveCurrentAPIKey && p.KeyID > 0 {
+		if keyLoader, ok := e.roles.(APIKeyRoleLoader); ok {
+			key, err := keyLoader.GetAPIKeyByID(ctx, p.KeyID)
+			if err != nil {
+				if errors.Is(err, config.ErrNotFound) {
+					return nil, &Denial{Reason: "API key no longer exists"}
+				}
+				return nil, fmt.Errorf("load API key %d: %w", p.KeyID, err)
+			}
+			if !key.IsActive {
+				return nil, &Denial{Reason: "API key is revoked"}
+			}
+			if key.ExpiresAt != nil && key.ExpiresAt.Before(time.Now()) {
+				return nil, &Denial{Reason: "API key is expired"}
+			}
+			roleID = key.RoleID
+		} else {
+			return nil, errors.New("API key authorization loader does not support current assignment refresh")
+		}
+	}
+	role, err := e.roles.GetRole(ctx, roleID)
 	if err != nil {
 		if errors.Is(err, config.ErrNotFound) {
 			return nil, &Denial{Reason: "API key is bound to a role that no longer exists"}
 		}
-		return nil, fmt.Errorf("load role %d: %w", p.RoleID, err)
+		return nil, fmt.Errorf("load role %d: %w", roleID, err)
 	}
 	if !role.IsActive {
 		return nil, &Denial{Reason: fmt.Sprintf("Role %q is inactive", role.Name), Role: role.Name}

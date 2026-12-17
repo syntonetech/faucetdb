@@ -6,7 +6,7 @@ Faucet turns SQL databases into a REST API and an [MCP](https://modelcontextprot
 
 This repository is the SyntoneTech-maintained fork of [faucetdb/faucet](https://github.com/faucetdb/faucet). The Go module path, `faucet` CLI, REST routes, and MCP tool and resource identifiers remain compatible with upstream. Fork-specific code and releases are maintained here.
 
-> **Release status:** the latest formal SyntoneTech release is `v0.1.15-syntone.6.4`. The `v0.1.15-syntone.6.5` work is a development candidate until maintainers approve and publish a formal release. See [releases](https://github.com/syntonetech/faucetdb/releases) for available assets; the published `.6.4` binary package targets Windows x64.
+> **Release status:** the latest formal SyntoneTech release is `v0.1.15-syntone.6.4`. The `.6.5` and `.6.6` work is candidate development and has not been formally released. See [releases](https://github.com/syntonetech/faucetdb/releases) for published assets; the `.6.4` binary package targets Windows x64.
 
 ## Features
 

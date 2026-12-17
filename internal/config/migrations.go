@@ -139,7 +139,53 @@ func (s *Store) migrate() error {
 	if err := s.migrateKnowledgeV9(); err != nil {
 		return err
 	}
-	return s.migrateSystemDeletionAuditV10()
+	if err := s.migrateSystemDeletionAuditV10(); err != nil {
+		return err
+	}
+	return s.migrateRBACAuditV11()
+}
+
+// migrateRBACAuditV11 adds optimistic role revisions in a side table so an
+// older binary using SELECT * on roles remains compatible, plus durable
+// non-secret audit records for role-policy and API-key role changes.
+func (s *Store) migrateRBACAuditV11() error {
+	tx, err := s.db.Beginx()
+	if err != nil {
+		return fmt.Errorf("begin v11 migration: %w", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS role_revisions (
+		role_id INTEGER PRIMARY KEY REFERENCES roles(id) ON DELETE CASCADE,
+		revision INTEGER NOT NULL DEFAULT 1
+	)`); err != nil {
+		return fmt.Errorf("v11 migration failed creating role revisions: %w", err)
+	}
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO role_revisions (role_id, revision) SELECT id, 1 FROM roles`); err != nil {
+		return fmt.Errorf("v11 migration failed backfilling role revisions: %w", err)
+	}
+	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS system_rbac_audit (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		actor_admin_id INTEGER NOT NULL,
+		action TEXT NOT NULL,
+		resource_type TEXT NOT NULL,
+		resource_id INTEGER NOT NULL,
+		resource_label TEXT NOT NULL DEFAULT '',
+		before_json TEXT NOT NULL DEFAULT '{}',
+		after_json TEXT NOT NULL DEFAULT '{}',
+		created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+	)`); err != nil {
+		return fmt.Errorf("v11 migration failed: %w", err)
+	}
+	if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_system_rbac_audit_created ON system_rbac_audit(created_at, id)`); err != nil {
+		return fmt.Errorf("v11 migration failed: %w", err)
+	}
+	if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_system_rbac_audit_resource ON system_rbac_audit(resource_type, resource_id, id)`); err != nil {
+		return fmt.Errorf("v11 migration failed: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit v11 migration: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) hasServiceColumn(name string) (bool, error) {
