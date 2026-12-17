@@ -1,5 +1,5 @@
 # Stage 1: Build UI
-FROM node:22-alpine AS ui-builder
+FROM node:24.24.0-alpine3.25 AS ui-builder
 WORKDIR /app/ui
 COPY ui/package*.json ./
 RUN npm ci
@@ -7,7 +7,7 @@ COPY ui/ ./
 RUN npm run build
 
 # Stage 2: Build Go binary
-FROM golang:1.25-alpine AS go-builder
+FROM golang:1.27.5-alpine3.25 AS go-builder
 RUN apk add --no-cache git
 WORKDIR /app
 COPY go.mod go.sum ./
@@ -19,19 +19,18 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
     -o /faucet ./cmd/faucet
 
 # Stage 3: Final image (alpine for shell access + minimal size)
-FROM alpine:3.21
+FROM alpine:3.25.1
 RUN apk add --no-cache ca-certificates
 COPY --from=go-builder /faucet /usr/local/bin/faucet
 
 RUN addgroup -S faucet && adduser -S faucet -G faucet
 RUN mkdir -p /data && chown faucet:faucet /data
 
-LABEL io.modelcontextprotocol.server.name="io.github.faucetdb/faucet" \
-      org.opencontainers.image.title="Faucet" \
+LABEL org.opencontainers.image.title="Faucet" \
       org.opencontainers.image.description="REST API and MCP server for any SQL database" \
-      org.opencontainers.image.url="https://faucetdb.ai" \
-      org.opencontainers.image.documentation="https://wiki.faucetdb.ai" \
-      org.opencontainers.image.source="https://github.com/faucetdb/faucet" \
+      org.opencontainers.image.url="https://github.com/syntonetech/faucetdb" \
+      org.opencontainers.image.documentation="https://github.com/syntonetech/faucetdb#readme" \
+      org.opencontainers.image.source="https://github.com/syntonetech/faucetdb" \
       org.opencontainers.image.licenses="MIT"
 
 ENV FAUCET_DATA_DIR=/data

@@ -6,5 +6,5 @@ if "%HTTP_PLATFORM_PORT%"=="" (
   exit /b 2
 )
 
-"D:\Faucet\Web\faucet.exe" serve --host 127.0.0.1 --port %HTTP_PLATFORM_PORT% --data-dir "D:\Faucet\Data" --config "D:\Faucet\Config\faucet.yaml" --foreground < NUL
+"C:\Faucet\Web\faucet.exe" serve --host 127.0.0.1 --port %HTTP_PLATFORM_PORT% --data-dir "C:\Faucet\Data" --config "C:\Faucet\Config\faucet.yaml" --foreground < NUL
 exit /b %ERRORLEVEL%

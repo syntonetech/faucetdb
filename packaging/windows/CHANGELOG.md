@@ -1,3 +1,22 @@
+# v0.1.15-syntone.6.5-rc1 (candidate; not a formal release)
+
+## Added and improved
+
+- Synchronized with upstream `main` at commit `6c374ae6c77bc6b21a3493933497b49d86909110`, retaining SyntoneTech security, RBAC, resource governance, business knowledge, and configuration behavior while incorporating upstream data-source pause/resume/reconnect lifecycle fixes.
+- Added administrator-only permanent deletion for revoked API keys and for inactive roles with no API key records. Deletion checks run in SQLite transactions, permission rules are cleaned up by their existing foreign-key policy, and a non-secret audit record is written atomically.
+- Added SQLite v10 audit storage after the existing v9 business knowledge migration. The audit contains the administrator ID, resource ID/name and (for an API key) its short prefix; it never stores the key hash or plaintext.
+- Replaced A–E as primary business knowledge names in the management UI with bilingual category names and meaningful query-knowledge subtypes. Imported/exported codes and API/schema contracts remain unchanged.
+- Expanded Chinese/English coverage across MCP tool and argument descriptions, configuration guidance, connection validation, API explorer states, role/key deletion flows and other visible UI text. Added automated checks for locale parity, interpolation parity, literal translation references and dynamic MCP/status translation maps.
+- Rewrote English and Simplified Chinese project READMEs and removed fork-side npm, Docker Hub and Homebrew publisher automation. The fork keeps the compatible upstream module path, `faucet` CLI, REST routes and MCP identifiers.
+
+## Compatibility and validation
+
+- Existing REST/MCP protocol names, argument names, request schemas, configuration keys, business knowledge JSON schema and ordinary key revocation endpoint remain compatible.
+- SQLite v10 is additive. Back up the full SQLite data directory before starting this candidate; a rollback that needs to recover data deleted during the candidate must restore the pre-upgrade backup along with the prior executable.
+- This is a Windows x64 review candidate. It has not been tagged as a formal release or deployed to production. See `WINDOWS-DEPLOYMENT.md` for isolated validation and rollback guidance.
+
+---
+
 # v0.1.15-syntone.6.4
 
 ## Third-stage additions

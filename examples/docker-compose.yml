@@ -6,16 +6,17 @@
 
 services:
   faucet:
-    image: faucetdb/faucet:latest
+    image: faucet:local
+    build:
+      context: ..
+      dockerfile: Dockerfile
     ports:
       - "8080:8080"
     volumes:
       - faucet-data:/data
-    environment:
-      # Optional. Pins the JWT signing secret for admin sessions; if unset,
-      # Faucet generates one on first start and stores it in the /data volume.
-      # FAUCET_JWT_SECRET is accepted as an alias.
-      FAUCET_AUTH_JWT_SECRET: change-me-in-production
+    # Faucet generates the admin-session signing secret on first start and
+    # stores it in the protected /data volume. For managed deployments, supply
+    # FAUCET_AUTH_JWT_SECRET through an external secrets manager.
     depends_on:
       postgres:
         condition: service_healthy

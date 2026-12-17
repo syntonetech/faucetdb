@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "faucet": {
-      "command": "npx",
-      "args": ["-y", "@faucetdb/faucet", "mcp"]
+      "command": "faucet",
+      "args": ["mcp"]
     }
   }
 }

@@ -8,7 +8,7 @@
 
 ```powershell
 $svc = '经批准的唯一服务名'
-$target = 'D:\Faucet63\Service'
+$target = 'C:\Faucet63\Service'
 $common = @{ServiceName=$svc; Target=$target}
 .\Faucet-Service.ps1 @common -Action Install -WinSW .\WinSW.NET462.exe -Exe .\faucet.exe -ExeSHA256 '来自已核验发行清单的64位SHA256' -Config .\faucet.yaml -Port 8081
 .\Faucet-Service.ps1 @common -Action Start

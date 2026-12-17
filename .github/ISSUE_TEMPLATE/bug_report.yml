@@ -5,14 +5,14 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting! Please check the [docs](https://wiki.faucetdb.ai) and existing issues first.
-        Security problems: please follow [SECURITY.md](https://github.com/faucetdb/faucet/blob/main/SECURITY.md) instead of opening an issue.
+        Thanks for reporting! Please check the [README](https://github.com/syntonetech/faucetdb#readme) and existing issues first.
+        Security problems: use [private vulnerability reporting](https://github.com/syntonetech/faucetdb/security/advisories/new) instead of opening a public issue.
   - type: input
     id: version
     attributes:
       label: Faucet version
       description: Output of `faucet version`
-      placeholder: "0.1.14"
+      placeholder: "0.1.15-syntone.6.5-rc1"
     validations:
       required: true
   - type: dropdown
@@ -20,10 +20,7 @@ body:
     attributes:
       label: How did you install Faucet?
       options:
-        - npm / npx
-        - Homebrew
         - Docker
-        - go install
         - Release binary
         - Built from source
     validations:

@@ -8,11 +8,10 @@ abstract: >-
   an MCP server for AI agents, with role-based access control, OpenAPI 3.1
   and a built-in admin UI.
 authors:
-  - name: "FaucetDB"
-    email: developers@faucetdb.ai
-    website: "https://faucetdb.ai"
-repository-code: "https://github.com/faucetdb/faucet"
-url: "https://faucetdb.ai"
+  - name: "SyntoneTech Faucet contributors"
+    website: "https://github.com/syntonetech/faucetdb"
+repository-code: "https://github.com/syntonetech/faucetdb"
+url: "https://github.com/syntonetech/faucetdb"
 license: MIT
 keywords:
   - mcp-server
@@ -28,5 +27,4 @@ keywords:
   - oracle
   - snowflake
   - sqlite
-version: 0.1.14
-date-released: "2026-10-09"
+version: 0.1.15-syntone.6.5-rc1

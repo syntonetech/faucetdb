@@ -55,7 +55,7 @@ All servers bind to 127.0.0.1 on a free port, and every process is stopped when 
 
 ## Results
 
-Raw output goes to `results/` (gitignored). `python3 -I summarize.py` prints the cold-start, MCP and REST tables used in the faucetdb.ai comparison posts.
+Raw output goes to `results/` (gitignored). `python3 -I summarize.py` prints the cold-start, MCP and REST comparison tables for local analysis.
 
 ## Not measured
 

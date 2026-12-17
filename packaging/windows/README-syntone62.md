@@ -7,7 +7,7 @@
 
 - `faucet.exe`：Windows amd64 单文件程序及嵌入 UI。
 - `Start.bat`、`web.config`：IIS HttpPlatformHandler 启动配置；保留 `stdin=NUL` 和动态 `HTTP_PLATFORM_PORT`。
-- `faucet.yaml.example`：完整、无密钥的 YAML 配置模板；安装后复制到 `D:\Faucet\Config`。
+- `faucet.yaml.example`：完整、无密钥的 YAML 配置模板；安装后复制到 `C:\Faucet\Config`。
 - `nginx-location.conf`：Nginx 样例；使用现有审核过的管理端 IP ACL。
 - `WINDOWS-DEPLOYMENT.md`：现场升级、回退及验收步骤。
 - `LICENSE`、`NOTICE`、`sbom.json`、`checksums.txt`：许可、组件清单和包内 SHA256。

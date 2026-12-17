@@ -17,19 +17,19 @@
 以下操作示例需替换 `$web` 和 `$backup` 为实际已审核绝对路径。不要将临时目录直接复制进生产；升级命令需要管理员维护窗口：
 
 ```powershell
-$web = 'D:\Faucet\Web'
-$backup = 'D:\Faucet\Backup\pre-6.4-YYYYMMDDHHMMSS'
+$web = 'C:\Faucet\Web'
+$backup = 'C:\Faucet\Backup\pre-6.4-YYYYMMDDHHMMSS'
 Import-Module WebAdministration
 Stop-WebAppPool -Name Faucet
-$p = @(Get-CimInstance Win32_Process -Filter "Name='faucet.exe'" | Where-Object { $_.CommandLine -like '*D:\Faucet\Web\faucet.exe*' })
+$p = @(Get-CimInstance Win32_Process -Filter "Name='faucet.exe'" | Where-Object { $_.CommandLine -like '*C:\Faucet\Web\faucet.exe*' })
 if ($p.Count) { throw 'Faucet 仍在运行；不要备份或替换文件。' }
 New-Item -ItemType Directory -Path $backup
-Copy-Item -LiteralPath 'D:\Faucet\Data' -Destination (Join-Path $backup 'Data') -Recurse
-Copy-Item -LiteralPath 'D:\Faucet\Config\faucet.yaml' -Destination (Join-Path $backup 'faucet.yaml')
+Copy-Item -LiteralPath 'C:\Faucet\Data' -Destination (Join-Path $backup 'Data') -Recurse
+Copy-Item -LiteralPath 'C:\Faucet\Config\faucet.yaml' -Destination (Join-Path $backup 'faucet.yaml')
 Copy-Item -LiteralPath (Join-Path $web 'faucet.exe') -Destination (Join-Path $backup 'faucet.exe')
 Copy-Item -LiteralPath (Join-Path $web 'Start.bat') -Destination (Join-Path $backup 'Start.bat')
 Copy-Item -LiteralPath (Join-Path $web 'web.config') -Destination (Join-Path $backup 'web.config')
-Copy-Item -LiteralPath 'D:\Staging\faucet.exe' -Destination (Join-Path $web 'faucet.exe') -Force
+Copy-Item -LiteralPath 'C:\Staging\faucet.exe' -Destination (Join-Path $web 'faucet.exe') -Force
 Get-FileHash -LiteralPath (Join-Path $web 'faucet.exe') -Algorithm SHA256
 & (Join-Path $web 'faucet.exe') version --json
 Start-WebAppPool -Name Faucet
@@ -44,14 +44,14 @@ v6/v7/v8/v9 迁移为 SQLite 增加配置及独立业务知识结构。基线 .6
 ```powershell
 Import-Module WebAdministration
 Stop-WebAppPool -Name Faucet
-$p = @(Get-CimInstance Win32_Process -Filter "Name='faucet.exe'" | Where-Object { $_.CommandLine -like '*D:\Faucet\Web\faucet.exe*' })
+$p = @(Get-CimInstance Win32_Process -Filter "Name='faucet.exe'" | Where-Object { $_.CommandLine -like '*C:\Faucet\Web\faucet.exe*' })
 if ($p.Count) { throw 'Faucet 仍在运行；不要恢复 Data。' }
-Rename-Item -LiteralPath 'D:\Faucet\Data' -NewName ('Data-failed-6.4-' + (Get-Date -Format yyyyMMddHHmmss))
-Copy-Item -LiteralPath 'D:\Faucet\Backup\pre-6.4-YYYYMMDDHHMMSS\Data' -Destination 'D:\Faucet\Data' -Recurse
-Copy-Item -LiteralPath 'D:\Faucet\Backup\pre-6.4-YYYYMMDDHHMMSS\faucet.yaml' -Destination 'D:\Faucet\Config\faucet.yaml' -Force
-Copy-Item -LiteralPath 'D:\Faucet\Backup\pre-6.4-YYYYMMDDHHMMSS\faucet.exe' -Destination 'D:\Faucet\Web\faucet.exe' -Force
-Copy-Item -LiteralPath 'D:\Faucet\Backup\pre-6.4-YYYYMMDDHHMMSS\Start.bat' -Destination 'D:\Faucet\Web\Start.bat' -Force
-Copy-Item -LiteralPath 'D:\Faucet\Backup\pre-6.4-YYYYMMDDHHMMSS\web.config' -Destination 'D:\Faucet\Web\web.config' -Force
+Rename-Item -LiteralPath 'C:\Faucet\Data' -NewName ('Data-failed-6.4-' + (Get-Date -Format yyyyMMddHHmmss))
+Copy-Item -LiteralPath 'C:\Faucet\Backup\pre-6.4-YYYYMMDDHHMMSS\Data' -Destination 'C:\Faucet\Data' -Recurse
+Copy-Item -LiteralPath 'C:\Faucet\Backup\pre-6.4-YYYYMMDDHHMMSS\faucet.yaml' -Destination 'C:\Faucet\Config\faucet.yaml' -Force
+Copy-Item -LiteralPath 'C:\Faucet\Backup\pre-6.4-YYYYMMDDHHMMSS\faucet.exe' -Destination 'C:\Faucet\Web\faucet.exe' -Force
+Copy-Item -LiteralPath 'C:\Faucet\Backup\pre-6.4-YYYYMMDDHHMMSS\Start.bat' -Destination 'C:\Faucet\Web\Start.bat' -Force
+Copy-Item -LiteralPath 'C:\Faucet\Backup\pre-6.4-YYYYMMDDHHMMSS\web.config' -Destination 'C:\Faucet\Web\web.config' -Force
 Start-WebAppPool -Name Faucet
 ```
 

@@ -32,7 +32,7 @@ try {
         if (-not (Test-Path -LiteralPath $path) -or (Get-FileHash -Algorithm SHA256 -LiteralPath $path).Hash.ToLowerInvariant() -ne $expected) { throw "Package checksum mismatch: $name" }
     }
 
-    $runtimeConfig = (Get-Content -LiteralPath $templatePath -Raw).Replace("  allowed_hosts: []", "  allowed_hosts:`r`n    - faucet.di.syntone.cc")
+    $runtimeConfig = (Get-Content -LiteralPath $templatePath -Raw).Replace("  allowed_hosts: []", "  allowed_hosts:`r`n    - faucet.example.com")
     [IO.File]::WriteAllText($configPath, $runtimeConfig, [Text.UTF8Encoding]::new($false))
 
     $null = & $exe --data-dir $dataDir --config $configPath role create --name release-smoke --verbs GET 2>&1
@@ -79,11 +79,11 @@ try {
         params = @{ protocolVersion = '2025-03-26'; capabilities = @{}; clientInfo = @{ name = 'faucet-windows-smoke'; version = '1' } }
     } | ConvertTo-Json -Depth 10 -Compress
     $request = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Post, $baseUrl + '/mcp')
-    $request.Headers.Host = 'faucet.di.syntone.cc'
+    $request.Headers.Host = 'faucet.example.com'
     $request.Headers.Accept.ParseAdd('application/json')
     $request.Headers.Accept.ParseAdd('text/event-stream')
     $request.Headers.Add('X-API-Key', $apiKey)
-    $request.Headers.Add('X-Forwarded-Host', 'faucet.di.syntone.cc')
+    $request.Headers.Add('X-Forwarded-Host', 'faucet.example.com')
     $request.Content = [System.Net.Http.StringContent]::new($initialize, [Text.Encoding]::UTF8, 'application/json')
     $initializeResponse = $http.SendAsync($request).GetAwaiter().GetResult()
     $initializeBody = $initializeResponse.Content.ReadAsStringAsync().GetAwaiter().GetResult()
@@ -95,7 +95,7 @@ try {
     $badHost.Headers.Host = 'attacker.invalid'
     $badHost.Headers.Accept.ParseAdd('application/json')
     $badHost.Headers.Add('X-API-Key', $apiKey)
-    $badHost.Headers.Add('X-Forwarded-Host', 'faucet.di.syntone.cc')
+    $badHost.Headers.Add('X-Forwarded-Host', 'faucet.example.com')
     $badHost.Content = [System.Net.Http.StringContent]::new($initialize, [Text.Encoding]::UTF8, 'application/json')
     $badHostResponse = $http.SendAsync($badHost).GetAwaiter().GetResult()
     if ([int]$badHostResponse.StatusCode -ne 403) { throw "Unlisted Host status was $([int]$badHostResponse.StatusCode), expected 403." }

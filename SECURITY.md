@@ -2,19 +2,18 @@
 
 ## Supported versions
 
-Security fixes are released for the latest `0.1.x` release only. Please upgrade to the [latest release](https://github.com/faucetdb/faucet/releases/latest) before reporting.
+Security fixes are provided for the latest supported release of this repository. Check the [SyntoneTech Faucet releases](https://github.com/syntonetech/faucetdb/releases) before reporting.
 
 | Version | Supported |
 |---------|-----------|
-| Latest 0.1.x release | Yes |
-| Older releases | No |
+| Latest stable SyntoneTech release | Yes |
+| Older SyntoneTech releases | No |
 
 ## Reporting a vulnerability
 
 Please do **not** open a public issue for security problems. Report them privately, either way:
 
-- Email **developers@faucetdb.ai**
-- Use GitHub's [private vulnerability reporting](https://github.com/faucetdb/faucet/security/advisories/new)
+- Use GitHub's [private vulnerability reporting](https://github.com/syntonetech/faucetdb/security/advisories/new)
 
 Include the Faucet version (`faucet version`), the database driver involved, steps to reproduce, and the impact you expect (for example: an API key reading a table its role does not allow).
 

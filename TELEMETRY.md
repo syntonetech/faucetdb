@@ -1,8 +1,9 @@
 # Telemetry
 
-Faucet collects **anonymous** usage statistics to help us understand how the
-software is used and where to focus development effort. Telemetry is enabled by
-default and can be disabled at any time with zero impact on functionality.
+SyntoneTech release builds do not send telemetry: the release configuration
+does not inject a PostHog API key. The source retains the optional upstream
+telemetry path, which only runs in a custom build that explicitly provides an
+API key through linker flags. That custom build behavior is described below.
 
 ## What we collect
 
@@ -12,7 +13,7 @@ Every hour (and once at startup), Faucet sends a single small JSON payload:
 |-------|---------|-----|
 | `instance_id` | `a1b2c3d4-...` | Random UUID generated on first run. Not tied to hardware, IP, or identity. |
 | `version` | `0.1.2` | Faucet version — helps us track upgrade adoption. |
-| `go_version` | `go1.25.6` | Go runtime version — informs build and compatibility decisions. |
+| `go_version` | `go1.27.5` | Go runtime version — informs build and compatibility decisions. |
 | `os` | `linux` | Operating system. |
 | `arch` | `amd64` | CPU architecture. |
 | `db_types` | `["postgres","mysql"]` | Which database drivers are in use (not connection strings or credentials). |
@@ -61,9 +62,10 @@ from being sent, with no impact on Faucet's operation.
 ## Building from source
 
 If you build Faucet from source (`go build ./cmd/faucet`), telemetry is
-**automatically disabled** because the PostHog API key is only injected into
-official release binaries at build time via `-ldflags`. There is nothing to
-configure — source builds simply skip telemetry entirely.
+**automatically disabled** because no PostHog API key is set. SyntoneTech's
+release workflow also builds without a telemetry key. The code sends events
+only when a build explicitly provides a key through the `posthogAPIKey` linker
+variable.
 
 ## Implementation
 
