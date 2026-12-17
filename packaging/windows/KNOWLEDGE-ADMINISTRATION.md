@@ -179,6 +179,7 @@ Invoke-RestMethod -Method Post `
 - `faucet_get_knowledge(service, id, include_artifact?)` 读取一条完整知识。E SQL/template 需调用者显式 `include_artifact=true`，且 sensitivity 与每个关联对象的 RBAC 都必须允许。
 - `faucet_list_services`、`faucet_list_tables`、`faucet_describe_table`、`faucet_describe_tables`、`faucet_search_schema` 均可用 `include_business_context=none|summary|full`；默认 `none`。
 - 所有业务知识读取需要 `_knowledge` GET。对象项还要对每个 target 同时拥有 `_knowledge/{object}` 和 `_schema/{object}` GET；D/E 必须授权全部 endpoints。未关联的 E 不向普通 API Key 公开。
+- Read-only、AI SQL 和 Maintenance 角色模板仅为 `_knowledge` 与 `_knowledge/*` 增加 GET；现有已保存角色不会自动变更。管理员可在角色中添加这两条 GET 规则，或确认替换影响后重新应用模板；知识管理 REST 路由仍只接受管理员会话。
 - MCP V1 不提供写工具，也不提供知识 Resource；完整协议响应上限仍为 1 MiB，搜索分页上限为 50。
 
 ## 7. 上传代理设置与验证边界

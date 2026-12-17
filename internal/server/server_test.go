@@ -425,8 +425,16 @@ func TestKnowledgeManagementIsAdminOnlyAndReviewIsServerOwned(t *testing.T) {
 	if err := env.store.CreateService(ctx, serviceConfig); err != nil {
 		t.Fatal(err)
 	}
-	role := &model.Role{Name: "knowledge-reader", IsActive: true}
+	role := &model.Role{Name: "ReadALL", IsActive: true}
 	if err := env.store.CreateRole(ctx, role); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.store.SetRoleAccess(ctx, role.ID, []model.RoleAccess{
+		{ServiceName: serviceConfig.Name, Component: "_table/*", VerbMask: model.VerbGet, RequestorMask: model.RequestorAPI},
+		{ServiceName: serviceConfig.Name, Component: "_schema/*", VerbMask: model.VerbGet, RequestorMask: model.RequestorAPI},
+		{ServiceName: serviceConfig.Name, Component: "_knowledge", VerbMask: model.VerbGet, RequestorMask: model.RequestorAPI},
+		{ServiceName: serviceConfig.Name, Component: "_knowledge/*", VerbMask: model.VerbGet, RequestorMask: model.RequestorAPI},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	apiKey := "faucet_knowledge_test_key_123456789"
@@ -435,6 +443,11 @@ func TestKnowledgeManagementIsAdminOnlyAndReviewIsServerOwned(t *testing.T) {
 	}
 	path := "/api/v1/system/knowledge/service/knowledge-test"
 	assertStatus(t, env.doAPIKey(t, "GET", path+"/items", nil, apiKey), http.StatusForbidden)
+	assertStatus(t, env.doAPIKey(t, "POST", path+"/items", jsonBody(t, map[string]any{}), apiKey), http.StatusForbidden)
+	assertStatus(t, env.doAPIKey(t, "PUT", path+"/items/1", jsonBody(t, map[string]any{}), apiKey), http.StatusForbidden)
+	assertStatus(t, env.doAPIKey(t, "DELETE", path+"/items/1", nil, apiKey), http.StatusForbidden)
+	assertStatus(t, env.doAPIKey(t, "PATCH", path+"/items/1/targets", jsonBody(t, map[string]any{}), apiKey), http.StatusForbidden)
+	assertStatus(t, env.doAPIKey(t, "POST", path+"/review", jsonBody(t, map[string]any{}), apiKey), http.StatusForbidden)
 
 	makeItem := func(key, title string) map[string]any {
 		return map[string]any{

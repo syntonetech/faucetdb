@@ -1041,6 +1041,15 @@ func TestKnowledgeToolsRequireKnowledgeAndSchemaObjectGrants(t *testing.T) {
 	env.createRole(t, "knowledge-service-only", true, []model.RoleAccess{{ServiceName: rbacTestService, Component: "_knowledge", VerbMask: model.VerbGet}})
 	env.createRole(t, "knowledge-without-schema", true, []model.RoleAccess{{ServiceName: rbacTestService, Component: "_knowledge", VerbMask: model.VerbGet}, {ServiceName: rbacTestService, Component: "_knowledge/users", VerbMask: model.VerbGet}})
 	env.createRole(t, "knowledge-complete", true, []model.RoleAccess{{ServiceName: rbacTestService, Component: "_knowledge", VerbMask: model.VerbGet}, {ServiceName: rbacTestService, Component: "_knowledge/users", VerbMask: model.VerbGet}, {ServiceName: rbacTestService, Component: "_schema/users", VerbMask: model.VerbGet}})
+	// Mirror the read-only template grants. Object-level knowledge reads remain
+	// constrained by the matching _schema GET rule below.
+	env.createRole(t, "readall", true, []model.RoleAccess{
+		{ServiceName: rbacTestService, Component: "_table/*", VerbMask: model.VerbGet},
+		{ServiceName: rbacTestService, Component: "_schema/*", VerbMask: model.VerbGet},
+		{ServiceName: rbacTestService, Component: "_knowledge", VerbMask: model.VerbGet},
+		{ServiceName: rbacTestService, Component: "_knowledge/*", VerbMask: model.VerbGet},
+	})
+	env.createRole(t, "schema-only", true, []model.RoleAccess{{ServiceName: rbacTestService, Component: "_schema/*", VerbMask: model.VerbGet}})
 	searchReq := callReq(map[string]any{"service": rbacTestService, "query": "Confidential"})
 	for _, role := range []string{"knowledge-service-only", "knowledge-without-schema"} {
 		result, err := env.srv.handleSearchKnowledge(env.ctxFor(t, role), searchReq)
@@ -1060,7 +1069,7 @@ func TestKnowledgeToolsRequireKnowledgeAndSchemaObjectGrants(t *testing.T) {
 		if response.Total != 0 || len(response.Knowledge) != 0 {
 			t.Fatalf("%s received unauthorized knowledge: %s", role, resultText(t, result))
 		}
-		get, err := env.srv.handleGetKnowledge(env.ctxFor(t, role), callReq(map[string]any{"service": rbacTestService, "id": record.ID}))
+		get, err := env.srv.handleGetKnowledge(env.ctxFor(t, role), callReq(map[string]any{"service": rbacTestService, "id": int(record.ID)}))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1098,12 +1107,72 @@ func TestKnowledgeToolsRequireKnowledgeAndSchemaObjectGrants(t *testing.T) {
 	if pathResponse.Total != 0 || strings.Contains(resultText(t, pathSearch), "users/secret") {
 		t.Fatalf("prefix grants leaked slash-named target: %s", resultText(t, pathSearch))
 	}
-	pathGet, err := env.srv.handleGetKnowledge(env.ctxFor(t, "knowledge-prefix-only"), callReq(map[string]any{"service": rbacTestService, "id": pathRecord.ID}))
+	pathGet, err := env.srv.handleGetKnowledge(env.ctxFor(t, "knowledge-prefix-only"), callReq(map[string]any{"service": rbacTestService, "id": int(pathRecord.ID)}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !pathGet.IsError || strings.Contains(resultText(t, pathGet), "Secret for slash-named object") {
 		t.Fatalf("prefix grants read slash-named target: %s", resultText(t, pathGet))
+	}
+
+	readallCtx := env.ctxFor(t, "readall")
+	readallSearch, err := env.srv.handleSearchKnowledge(readallCtx, searchReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if readallSearch.IsError || !strings.Contains(resultText(t, readallSearch), "Confidential user catalog") {
+		t.Fatalf("read-only role could not search published knowledge: %s", resultText(t, readallSearch))
+	}
+	readallGet, err := env.srv.handleGetKnowledge(readallCtx, callReq(map[string]any{"service": rbacTestService, "id": int(record.ID)}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if readallGet.IsError || !strings.Contains(resultText(t, readallGet), "Private user profile data") {
+		t.Fatalf("read-only role could not read published knowledge: %s", resultText(t, readallGet))
+	}
+
+	// Knowledge read grants are GET-only and do not widen database writes.
+	readall := rbac.PrincipalFromContext(readallCtx)
+	for _, component := range []string{"_knowledge", "_knowledge/users", "_table/users", "_schema/users"} {
+		for _, verb := range []int{model.VerbPost, model.VerbPut, model.VerbPatch, model.VerbDelete, model.VerbAll} {
+			if err := env.srv.enforcer.Authorize(ctx, readall, rbacTestService, component, verb); err == nil {
+				t.Errorf("read-only role unexpectedly authorized verb %d on %s", verb, component)
+			}
+		}
+	}
+	if err := env.srv.enforcer.Authorize(ctx, readall, "otherdb", "_knowledge", model.VerbGet); err == nil {
+		t.Error("service-scoped read-only role unexpectedly accessed knowledge on another database")
+	}
+
+	unauthorizedCtx := env.ctxFor(t, "schema-only")
+	unauthorizedSearch, err := env.srv.handleSearchKnowledge(unauthorizedCtx, searchReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !unauthorizedSearch.IsError || strings.Contains(resultText(t, unauthorizedSearch), "Confidential user catalog") {
+		t.Fatalf("role without knowledge permission read published knowledge: %s", resultText(t, unauthorizedSearch))
+	}
+	unauthorizedGet, err := env.srv.handleGetKnowledge(unauthorizedCtx, callReq(map[string]any{"service": rbacTestService, "id": int(record.ID)}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !unauthorizedGet.IsError || strings.Contains(resultText(t, unauthorizedGet), "Private user profile data") {
+		t.Fatalf("role without knowledge permission read published knowledge: %s", resultText(t, unauthorizedGet))
+	}
+
+	adminSearch, err := env.srv.handleSearchKnowledge(env.ctxFor(t, "admin"), searchReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if adminSearch.IsError || !strings.Contains(resultText(t, adminSearch), "Confidential user catalog") {
+		t.Fatalf("administrator lost knowledge search access: %s", resultText(t, adminSearch))
+	}
+	adminGet, err := env.srv.handleGetKnowledge(env.ctxFor(t, "admin"), callReq(map[string]any{"service": rbacTestService, "id": int(record.ID)}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if adminGet.IsError || !strings.Contains(resultText(t, adminGet), "Private user profile data") {
+		t.Fatalf("administrator lost knowledge read access: %s", resultText(t, adminGet))
 	}
 }
 

@@ -85,11 +85,17 @@ function AdminStep({ onDone }: { onDone: () => void }) {
     setSaving(true);
     setError(null);
     try {
-      const res = await fetch('/api/v1/setup', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: form.email, password: form.password }),
-      });
+      let res: Response;
+      try {
+        res = await fetch('/api/v1/setup', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: form.email, password: form.password }),
+        });
+      } catch (err) {
+        if ((err as Error)?.name === 'AbortError') throw err;
+        throw new ApiError('Faucet is not reachable. Check that the server is running.', 0);
+      }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new ApiError(data.error?.message || t('setup.createFailed', { status: res.status }), res.status);
       if (data.session_token) localStorage.setItem('faucet_session', data.session_token);
