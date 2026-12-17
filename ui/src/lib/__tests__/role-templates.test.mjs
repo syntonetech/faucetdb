@@ -13,24 +13,25 @@ test('read template grants MCP table, schema, and published knowledge reads only
 test('AI SQL template includes schema discovery and raw SQL ALL mask only for selected services', () => {
   const rules = buildTemplateAccess('ai_sql', ['erp']);
   assert.deepEqual(rules.map(({ component, verb_mask }) => [component, verb_mask]), [
-    ['_table/*', 1], ['_schema/*', 1], ['_knowledge', 1], ['_knowledge/*', 1], ['_sql', 31],
+    ['_table/*', 1], ['_schema/*', 1], ['_sql', 31],
   ]);
 });
 
 test('maintenance permits structured row writes but not DDL or raw SQL', () => {
   const rules = buildTemplateAccess('maintenance', ['erp']);
   assert.deepEqual(rules.map(({ component, verb_mask }) => [component, verb_mask]), [
-    ['_table/*', 31], ['_schema/*', 1], ['_knowledge', 1], ['_knowledge/*', 1],
+    ['_table/*', 31], ['_schema/*', 1],
   ]);
 });
 
-test('knowledge template grants are GET-only and do not extend the database scope', () => {
-  for (const template of ['read', 'ai_sql', 'maintenance']) {
-    const rules = buildTemplateAccess(template, ['erp']);
-    const knowledgeRules = rules.filter(({ component }) => component.startsWith('_knowledge'));
-    assert.deepEqual(knowledgeRules.map(({ service_name, component, verb_mask, requestor_mask }) => [service_name, component, verb_mask, requestor_mask]), [
-      ['erp', '_knowledge', 1, 1], ['erp', '_knowledge/*', 1, 1],
-    ]);
+test('only the read template grants GET-only knowledge access within selected services', () => {
+  const rules = buildTemplateAccess('read', ['erp']);
+  const knowledgeRules = rules.filter(({ component }) => component.startsWith('_knowledge'));
+  assert.deepEqual(knowledgeRules.map(({ service_name, component, verb_mask, requestor_mask }) => [service_name, component, verb_mask, requestor_mask]), [
+    ['erp', '_knowledge', 1, 1], ['erp', '_knowledge/*', 1, 1],
+  ]);
+  for (const template of ['ai_sql', 'maintenance']) {
+    assert.equal(buildTemplateAccess(template, ['erp']).some(({ component }) => component.startsWith('_knowledge')), false);
   }
 });
 
