@@ -11,7 +11,8 @@ Faucet connects SQL databases to REST endpoints and an MCP server. The admin UI 
 - `faucet.yaml.example`: example server configuration. Database connections are managed in the UI/API, not loaded from this YAML sample.
 - `README.md`, `README.zh-CN.md`, `WINDOWS-DEPLOYMENT.md`, `CHANGELOG.md`, `SECURITY.md`, `NOTICE`, `LICENSE`.
 - `KNOWLEDGE-ADMINISTRATION.md` and the business knowledge JSON Schema/example.
-- `sbom-runtime.cdx.json`, `sbom-build-dev.cdx.json`, `build-record.json`, `git-commit.txt`, and `checksums.txt`.
+- `sbom-runtime.cdx.json`, `sbom-build-dev.cdx.json`, `build-record.json`, `git-commit.txt`, `checksums.txt`, and `THIRD-PARTY-LICENSES.csv`.
+- `THIRD-PARTY-NOTICES.md` and the original runtime dependency license files under `licenses/`.
 - Adjacent `.sha256` files for the executable and ZIP archive.
 
 ## Candidate changes

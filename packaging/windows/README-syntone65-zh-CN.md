@@ -11,7 +11,8 @@ Faucet 可将 SQL 数据库连接为 REST API 和 MCP 服务。管理界面已�
 - `faucet.yaml.example`：服务配置示例。数据源通过管理界面/API 管理，不从此 YAML 示例加载。
 - `README.md`、`README.zh-CN.md`、`WINDOWS-DEPLOYMENT.md`、`CHANGELOG.md`、`SECURITY.md`、`NOTICE`、`LICENSE`。
 - `KNOWLEDGE-ADMINISTRATION.md` 和业务知识 JSON Schema/示例。
-- `sbom-runtime.cdx.json`、`sbom-build-dev.cdx.json`、`build-record.json`、`git-commit.txt`、`checksums.txt`。
+- `sbom-runtime.cdx.json`、`sbom-build-dev.cdx.json`、`build-record.json`、`git-commit.txt`、`checksums.txt` 和 `THIRD-PARTY-LICENSES.csv`。
+- `THIRD-PARTY-NOTICES.md` 以及 `licenses/` 下的 runtime 依赖原始许可证文件。
 - EXE 和 ZIP 文件旁附有 `.sha256` 校验文件。
 
 ## 候选版本变更

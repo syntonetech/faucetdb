@@ -5,3 +5,5 @@ includes additional security, resource governance, business knowledge, and UI
 changes. See CHANGELOG.md for this candidate's changes.
 
 The original MIT license and copyright notices are retained in LICENSE.
+Third-party runtime dependency license texts and their inventory are included
+in THIRD-PARTY-NOTICES.md, THIRD-PARTY-LICENSES.csv, and licenses/.

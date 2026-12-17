@@ -73,6 +73,8 @@ try {
 
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README-syntone65.md') -Destination (Join-Path $stageDir 'README.md')
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README-syntone65-zh-CN.md') -Destination (Join-Path $stageDir 'README.zh-CN.md')
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'THIRD-PARTY-NOTICES.md'),(Join-Path $repoRoot 'THIRD-PARTY-LICENSES.csv') -Destination $stageDir
+        Copy-Item -LiteralPath (Join-Path $repoRoot 'licenses') -Destination $stageDir -Recurse
         Copy-Item -LiteralPath (Join-Path $repoRoot 'SECURITY.md') -Destination (Join-Path $stageDir 'SECURITY.md')
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'CHANGELOG.md'),(Join-Path $PSScriptRoot 'NOTICE'),(Join-Path $PSScriptRoot 'faucet.yaml.example') -Destination $stageDir
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'WINDOWS-DEPLOYMENT-syntone65.md') -Destination (Join-Path $stageDir 'WINDOWS-DEPLOYMENT.md')
@@ -99,6 +101,9 @@ try {
         $goModules = @(& (Join-Path $goBin 'go.exe') list -deps -f '{{if .Module}}{{.Module.Path}}@{{.Module.Version}}{{end}}' ./cmd/faucet)
         if ($LASTEXITCODE -ne 0) { throw "Could not enumerate Go runtime packages: $LASTEXITCODE" }
         $moduleName = 'github.com/faucetdb/faucet'
+        $licenseManifest = @(Import-Csv -LiteralPath (Join-Path $repoRoot 'THIRD-PARTY-LICENSES.csv'))
+        $licenseManifestKeys = @{}
+        foreach ($row in $licenseManifest) { $licenseManifestKeys["$($row.ecosystem)|$($row.component)|$($row.version)"] = $row }
         $runtimeComponentsByRef = @{}
         foreach ($moduleRef in ($goModules | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Sort-Object -Unique)) {
             $separator = $moduleRef.LastIndexOf('@')
@@ -115,6 +120,13 @@ try {
             $component = $componentByNameVersion["$modulePath|$moduleVersion"]
             if ($null -eq $component) {
                 throw "Go runtime module is missing from the full SBOM: $modulePath@$moduleVersion"
+            }
+            $licenseVersion = 'v' + $moduleVersion
+            $licenseKey = "Go|$modulePath|$licenseVersion"
+            $moduleLicenseDir = Join-Path (Join-Path (Join-Path $repoRoot 'licenses\go') ($modulePath -replace '/', '\')) $licenseVersion
+            $moduleLicenseFiles = if (Test-Path -LiteralPath $moduleLicenseDir) { @(Get-ChildItem -LiteralPath $moduleLicenseDir -Recurse -File) } else { @() }
+            if (-not $licenseManifestKeys.ContainsKey($licenseKey) -or -not $moduleLicenseFiles.Count) {
+                throw "Runtime Go module is missing bundled third-party license material: $modulePath@$licenseVersion"
             }
             $runtimeComponent = ConvertFrom-Json -InputObject ($component | ConvertTo-Json -Depth 100) -AsHashtable
             $runtimeComponent.scope = 'required'
@@ -138,6 +150,12 @@ try {
                 $packageName = $parts[0] + '/' + $parts[1]
             } else {
                 $packageName = $parts[0]
+            }
+            $npmLicenseKey = "npm|$packageName|$($entry.version)"
+            $npmLicenseDir = Join-Path (Join-Path (Join-Path $repoRoot 'licenses\npm') ($packageName -replace '/', '\')) $entry.version
+            $npmLicenseFiles = if (Test-Path -LiteralPath $npmLicenseDir) { @(Get-ChildItem -LiteralPath $npmLicenseDir -Recurse -File) } else { @() }
+            if (-not $licenseManifestKeys.ContainsKey($npmLicenseKey) -or -not $npmLicenseFiles.Count) {
+                throw "Production npm module is missing bundled third-party license material: $packageName@$($entry.version)"
             }
             $component = $componentByNameVersion["$packageName|$($entry.version)"]
             if ($null -eq $component) {
@@ -221,9 +239,10 @@ try {
         $buildRecordPath = Join-Path $stageDir 'build-record.json'
         [IO.File]::WriteAllText($buildRecordPath, ($buildRecord | ConvertTo-Json -Depth 20), [Text.UTF8Encoding]::new($false))
 
-        $checksums = foreach ($file in (Get-ChildItem -LiteralPath $stageDir -File | Sort-Object Name)) {
+        $checksums = foreach ($file in (Get-ChildItem -LiteralPath $stageDir -Recurse -File | Sort-Object { [IO.Path]::GetRelativePath($stageDir, $_.FullName).Replace('\', '/') })) {
             $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash.ToLowerInvariant()
-            "$hash  $($file.Name)"
+            $relativePath = [IO.Path]::GetRelativePath($stageDir, $file.FullName).Replace('\', '/')
+            "$hash  $relativePath"
         }
         $checksums | Set-Content -Encoding ascii (Join-Path $stageDir 'checksums.txt')
 

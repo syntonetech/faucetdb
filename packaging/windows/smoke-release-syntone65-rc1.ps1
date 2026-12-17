@@ -21,7 +21,7 @@ try {
 
     $version = (& $exe version --json | ConvertFrom-Json)
     if ($version.version -ne 'v0.1.15-syntone.6.5-rc1' -or $version.os -ne 'windows' -or $version.arch -ne 'amd64') { throw "Unexpected EXE identity: $($version | ConvertTo-Json -Compress)" }
-    foreach ($required in @('sbom-runtime.cdx.json','sbom-build-dev.cdx.json','git-commit.txt','build-record.json','checksums.txt')) {
+    foreach ($required in @('sbom-runtime.cdx.json','sbom-build-dev.cdx.json','git-commit.txt','build-record.json','checksums.txt','THIRD-PARTY-NOTICES.md','THIRD-PARTY-LICENSES.csv')) {
         if (-not (Test-Path -LiteralPath (Join-Path $packageDir $required))) { throw "Archive is missing $required." }
     }
     $packageCommit = (Get-Content -LiteralPath (Join-Path $packageDir 'git-commit.txt') -Raw).Trim()

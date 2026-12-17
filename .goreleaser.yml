@@ -31,6 +31,15 @@ archives:
     format_overrides:
       - goos: windows
         format: zip
+    files:
+      - LICENSE
+      - README.md
+      - README.zh-CN.md
+      - packaging/windows/NOTICE
+      - packaging/windows/CHANGELOG.md
+      - THIRD-PARTY-NOTICES.md
+      - THIRD-PARTY-LICENSES.csv
+      - licenses/**/*
 
 checksum:
   name_template: "checksums.txt"

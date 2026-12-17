@@ -148,4 +148,4 @@ CI 执行 Go 测试、race 检查、vet、lint、UI 类型检查和前端构建�
 
 ## 许可证与上游来源
 
-Faucet 按 MIT 许可证分发，详见[`LICENSE`](LICENSE)及保留的第三方声明。本分支基于上游 [faucetdb/faucet](https://github.com/faucetdb/faucet) 项目开发，并保留适用的上游版权和许可证声明。
+Faucet 按 MIT 许可证分发，详见[`LICENSE`](LICENSE)、[第三方许可证清单](THIRD-PARTY-LICENSES.csv)以及[`licenses/`](licenses/)下的原始许可文本。本分支基于上游 [faucetdb/faucet](https://github.com/faucetdb/faucet) 项目开发，并保留适用的上游版权和许可证声明。

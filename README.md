@@ -148,4 +148,4 @@ CI runs Go tests, race checks, vet, lint, UI type checking, and frontend builds.
 
 ## License and upstream attribution
 
-Faucet is distributed under the MIT License; see [`LICENSE`](LICENSE) and the retained third-party notices. This fork is based on the upstream [faucetdb/faucet](https://github.com/faucetdb/faucet) project. Upstream copyright and license notices are preserved.
+Faucet is distributed under the MIT License; see [`LICENSE`](LICENSE), the [third-party license inventory](THIRD-PARTY-LICENSES.csv), and the original license texts under [`licenses/`](licenses/). This fork is based on the upstream [faucetdb/faucet](https://github.com/faucetdb/faucet) project. Upstream copyright and license notices are preserved.
