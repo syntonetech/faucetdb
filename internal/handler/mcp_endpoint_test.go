@@ -10,13 +10,14 @@ import (
 
 func TestMCPInfoEndpointSchemeAndTrustedProxyMetadata(t *testing.T) {
 	tests := []struct {
-		name         string
-		requestURL   string
-		remoteAddr   string
-		trusted      []netip.Prefix
-		headers      map[string]string
-		wantEndpoint string
-		setTLS       bool
+		name           string
+		requestURL     string
+		absoluteScheme string
+		remoteAddr     string
+		trusted        []netip.Prefix
+		headers        map[string]string
+		wantEndpoint   string
+		setTLS         bool
 	}{
 		{
 			name:       "direct HTTP ignores forwarding headers",
@@ -28,6 +29,13 @@ func TestMCPInfoEndpointSchemeAndTrustedProxyMetadata(t *testing.T) {
 			name:       "direct HTTPS uses TLS scheme",
 			requestURL: "https://faucet.example/api/v1/system/mcp", remoteAddr: "198.51.100.5:3210", setTLS: true,
 			wantEndpoint: "https://faucet.example/mcp",
+		},
+		{
+			name:           "absolute-form URL cannot claim HTTPS without TLS",
+			requestURL:     "http://internal:8080/api/v1/system/mcp",
+			absoluteScheme: "https",
+			remoteAddr:     "198.51.100.5:3210",
+			wantEndpoint:   "http://internal:8080/mcp",
 		},
 		{
 			name:       "trusted proxy uses X-Forwarded metadata",
@@ -64,6 +72,10 @@ func TestMCPInfoEndpointSchemeAndTrustedProxyMetadata(t *testing.T) {
 			env := newTestEnv(t)
 			req := httptest.NewRequest("GET", tt.requestURL, nil)
 			req.RemoteAddr = tt.remoteAddr
+			if tt.absoluteScheme != "" {
+				req.URL.Scheme = tt.absoluteScheme
+				req.TLS = nil
+			}
 			if tt.setTLS {
 				req.TLS = &tls.ConnectionState{}
 			}

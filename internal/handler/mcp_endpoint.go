@@ -11,7 +11,7 @@ import (
 
 func mcpEndpointForRequest(r *http.Request, trustedProxies []netip.Prefix) string {
 	scheme := "http"
-	if r.TLS != nil || strings.EqualFold(r.URL.Scheme, "https") {
+	if r.TLS != nil {
 		scheme = "https"
 	}
 	host := r.Host
