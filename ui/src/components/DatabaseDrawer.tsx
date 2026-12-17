@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { apiFetch, errorMessage } from '../hooks/useApi';
 import { EngineId } from '../lib/drivers';
+import type { TranslationFunction } from '../i18n';
 import { useI18n } from '../i18n/provider';
 import {
   ConnectionForm,
@@ -22,28 +23,30 @@ import { confirm, Drawer } from './Overlay';
 import { Button, Notice } from './ui';
 
 /** Practical next steps for the errors people hit most when connecting. */
-export function connectionTip(message: string, engine: EngineId): string | null {
+export function connectionTip(message: string, engine: EngineId, t: TranslationFunction): string | null {
   const m = message.toLowerCase();
   if (m.includes('connection refused') || m.includes('actively refused')) {
-    return 'Nothing is listening at that host and port. Check both, and that the database accepts TCP connections. If Faucet runs in Docker, "localhost" means the container; try host.docker.internal or the host\'s IP.';
+    return t('database.connectionTips.connectionRefused');
   }
   if (m.includes('no such host') || m.includes('server misbehaving') || m.includes('lookup ')) {
-    return 'The host name could not be resolved. Check for typos, or use the IP address.';
+    return t('database.connectionTips.hostNotResolved');
   }
   if (m.includes('timed out') || m.includes('timeout') || m.includes('i/o timeout')) {
-    return 'The database did not answer. A firewall or security group may be blocking Faucet, or the host is wrong.';
+    return t('database.connectionTips.timeout');
   }
   if (m.includes('password') || m.includes('access denied') || m.includes('login failed') || m.includes('authentication') || m.includes('ora-01017')) {
-    return 'The database rejected the username or password.';
+    return t('database.connectionTips.credentialsRejected');
   }
   if (m.includes('does not exist') || m.includes('unknown database') || m.includes('cannot open database')) {
-    return engine === 'oracle' ? 'That service name was not found. Check it with your DBA or in tnsnames.ora.' : 'That database name was not found on the server.';
+    return engine === 'oracle'
+      ? t('database.connectionTips.oracleServiceNotFound')
+      : t('database.connectionTips.databaseNotFound');
   }
   if (m.includes('ssl') || m.includes('tls') || m.includes('certificate') || m.includes('x509')) {
-    return 'The TLS settings do not match the server. Try a different SSL or encryption option.';
+    return t('database.connectionTips.tlsMismatch');
   }
   if (engine === 'sqlite' && (m.includes('unable to open') || m.includes('out of memory') || m.includes('no such file'))) {
-    return 'Faucet could not open that file. The path must exist on the machine running Faucet and be readable by it.';
+    return t('database.connectionTips.sqliteFileUnavailable');
   }
   return null;
 }
@@ -126,9 +129,9 @@ export function useDatabaseEditor({ open, editing, initialEngine, onSaved }: Dat
       const result = await apiFetch('/api/v1/system/service/discover-databases', { method: 'POST', body });
       const items = Array.isArray(result.databases) ? result.databases as DiscoveredDatabase[] : [];
       if (discoveryKey(currentForm.current) === key) setDatabaseDiscovery({ key, items });
-      if (items.length === 0) setDatabaseDiscoveryError('No databases are visible to this account. You can enter the database name manually.');
+      if (items.length === 0) setDatabaseDiscoveryError(t('database.discovery.noDatabasesVisible'));
     } catch (err) {
-      if (discoveryKey(currentForm.current) === key) setDatabaseDiscoveryError(errorMessage(err, 'Could not discover databases. You can enter the database name manually.'));
+      if (discoveryKey(currentForm.current) === key) setDatabaseDiscoveryError(errorMessage(err, t('database.discovery.couldNotDiscover')));
     } finally {
       setDiscoveringDatabases(false);
     }
@@ -141,7 +144,7 @@ export function useDatabaseEditor({ open, editing, initialEngine, onSaved }: Dat
     setErrors(errs);
     if (Object.keys(errs).length) return null;
     setTesting(true);
-    const res = await probeConnection(form, editing?.name);
+    const res = await probeConnection(form, t, editing?.name);
     setProbe(res);
     setTesting(false);
     return res;
@@ -212,7 +215,7 @@ export function useDatabaseEditor({ open, editing, initialEngine, onSaved }: Dat
         : await apiFetch('/api/v1/system/service', { method: 'POST', body });
       onSaved(svc as ServiceRecord, svc?.connection_warning);
     } catch (err) {
-      setSaveError(errorMessage(err, 'The database could not be saved.'));
+      setSaveError(errorMessage(err, t('database.saveFailed')));
     } finally {
       setSaving(false);
     }
@@ -228,7 +231,7 @@ export type DatabaseEditor = ReturnType<typeof useDatabaseEditor>;
 export function DatabaseEditorBody({ editor }: { editor: DatabaseEditor }) {
   const { t } = useI18n();
   const { form, freshProbe, offerSaveAnyway, saveError } = editor;
-  const tip = freshProbe && !freshProbe.ok ? connectionTip(freshProbe.message, form.engine) : null;
+  const tip = freshProbe && !freshProbe.ok ? connectionTip(freshProbe.message, form.engine, t) : null;
   return (
     <div class="flex flex-col gap-6">
       <FlowLine engine={form.engine} source={dbFormSource(form)} apiName={form.name} state={editor.flow} />

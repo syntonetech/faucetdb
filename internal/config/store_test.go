@@ -2,9 +2,12 @@ package config
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -156,9 +159,186 @@ func TestRoleCRUD(t *testing.T) {
 		t.Errorf("got %d roles, want 1", len(roles))
 	}
 
-	// Delete
-	if err := s.DeleteRole(ctx, role.ID); err != nil {
-		t.Fatalf("DeleteRole: %v", err)
+	// Deactivate and permanently delete. Audit rows require an admin actor.
+	role.IsActive = false
+	if err := s.UpdateRole(ctx, role); err != nil {
+		t.Fatalf("UpdateRole before delete: %v", err)
+	}
+	admin := &model.Admin{Email: "deleter@example.com", PasswordHash: HashAPIKey("password"), Name: "Deleter", IsActive: true}
+	if err := s.CreateAdmin(ctx, admin); err != nil {
+		t.Fatalf("CreateAdmin: %v", err)
+	}
+	if err := s.PermanentlyDeleteRole(ctx, role.ID, admin.ID); err != nil {
+		t.Fatalf("PermanentlyDeleteRole: %v", err)
+	}
+	var remainingAccess int
+	if err := s.db.GetContext(ctx, &remainingAccess, "SELECT COUNT(*) FROM role_access WHERE role_id = ?", role.ID); err != nil {
+		t.Fatalf("count role access after delete: %v", err)
+	}
+	if remainingAccess != 0 {
+		t.Errorf("role_access rows remain after successful role deletion: %d", remainingAccess)
+	}
+}
+
+func TestPermanentlyDeleteRoleGuards(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	admin := &model.Admin{Email: "auditor@example.com", PasswordHash: HashAPIKey("password"), Name: "Auditor", IsActive: true}
+	if err := s.CreateAdmin(ctx, admin); err != nil {
+		t.Fatalf("create admin: %v", err)
+	}
+	role := &model.Role{Name: "guarded", IsActive: true}
+	if err := s.CreateRole(ctx, role); err != nil {
+		t.Fatalf("create role: %v", err)
+	}
+	if err := s.PermanentlyDeleteRole(ctx, role.ID, admin.ID); !errors.Is(err, ErrRoleMustBeInactive) {
+		t.Fatalf("active role deletion error = %v, want ErrRoleMustBeInactive", err)
+	}
+	role.IsActive = false
+	if err := s.UpdateRole(ctx, role); err != nil {
+		t.Fatalf("deactivate role: %v", err)
+	}
+	key := &model.APIKey{KeyHash: HashAPIKey("faucet_role_dependency"), KeyPrefix: "faucet_r", Label: "Dependency", RoleID: role.ID, IsActive: false}
+	if err := s.CreateAPIKey(ctx, key); err != nil {
+		t.Fatalf("create revoked key: %v", err)
+	}
+	if err := s.PermanentlyDeleteRole(ctx, role.ID, admin.ID); !errors.Is(err, ErrRoleHasAPIKeys) {
+		t.Fatalf("role with revoked key deletion error = %v, want ErrRoleHasAPIKeys", err)
+	}
+	if err := s.PermanentlyDeleteRole(ctx, role.ID, 0); !errors.Is(err, ErrDeletionActorRequired) {
+		t.Fatalf("missing audit actor error = %v, want ErrDeletionActorRequired", err)
+	}
+	if err := s.PermanentlyDeleteAPIKey(ctx, key.ID, admin.ID); err != nil {
+		t.Fatalf("delete revoked dependency key: %v", err)
+	}
+	if err := s.PermanentlyDeleteRole(ctx, role.ID, admin.ID); err != nil {
+		t.Fatalf("delete role after key removal: %v", err)
+	}
+	var roleAudit struct {
+		ActorID int64  `db:"actor_admin_id"`
+		Action  string `db:"action"`
+		Name    string `db:"resource_name"`
+	}
+	if err := s.db.GetContext(ctx, &roleAudit, `SELECT actor_admin_id, action, resource_name FROM system_deletion_audit WHERE action = 'role_permanently_deleted'`); err != nil {
+		t.Fatalf("read role deletion audit: %v", err)
+	}
+	if roleAudit.ActorID != admin.ID || roleAudit.Action != "role_permanently_deleted" || roleAudit.Name != role.Name {
+		t.Errorf("role deletion audit = %+v", roleAudit)
+	}
+}
+
+func TestPermanentlyDeleteAPIKeyAuditOmitsKeyMaterial(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	admin := &model.Admin{Email: "keyauditor@example.com", PasswordHash: HashAPIKey("password"), Name: "Key Auditor", IsActive: true}
+	if err := s.CreateAdmin(ctx, admin); err != nil {
+		t.Fatalf("create admin: %v", err)
+	}
+	role := &model.Role{Name: "audit-role", IsActive: true}
+	if err := s.CreateRole(ctx, role); err != nil {
+		t.Fatalf("create role: %v", err)
+	}
+	const rawKey = "faucet_key_audit_secret_not_to_log"
+	key := &model.APIKey{
+		KeyHash: HashAPIKey(rawKey), KeyPrefix: "faucet_a", Label: "Audit target",
+		RoleID: role.ID, IsActive: false,
+	}
+	if err := s.CreateAPIKey(ctx, key); err != nil {
+		t.Fatalf("create revoked key: %v", err)
+	}
+	if err := s.PermanentlyDeleteAPIKey(ctx, key.ID, admin.ID); err != nil {
+		t.Fatalf("permanently delete key: %v", err)
+	}
+	var audit struct {
+		ActorID    int64  `db:"actor_admin_id"`
+		Action     string `db:"action"`
+		ResourceID int64  `db:"resource_id"`
+		Name       string `db:"resource_name"`
+		Prefix     string `db:"key_prefix"`
+	}
+	if err := s.db.GetContext(ctx, &audit, `SELECT actor_admin_id, action, resource_id, resource_name, key_prefix FROM system_deletion_audit WHERE action = 'api_key_permanently_deleted'`); err != nil {
+		t.Fatalf("read API key deletion audit: %v", err)
+	}
+	if audit.ActorID != admin.ID || audit.Action != "api_key_permanently_deleted" || audit.ResourceID != key.ID || audit.Name != key.Label || audit.Prefix != key.KeyPrefix {
+		t.Errorf("API key deletion audit = %+v", audit)
+	}
+	if strings.Contains(fmt.Sprintf("%+v", audit), rawKey) || strings.Contains(fmt.Sprintf("%+v", audit), key.KeyHash) {
+		t.Fatal("API key deletion audit contains key material")
+	}
+	var columns []string
+	if err := s.db.SelectContext(ctx, &columns, "SELECT name FROM pragma_table_info('system_deletion_audit')"); err != nil {
+		t.Fatalf("read audit schema: %v", err)
+	}
+	for _, col := range columns {
+		if col == "key_hash" || col == "api_key" || col == "secret" {
+			t.Errorf("audit schema contains secret column %q", col)
+		}
+	}
+}
+
+func TestPermanentlyDeleteAPIKeyRejectsActiveIncludingExpired(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	role := &model.Role{Name: "key-state", IsActive: true}
+	if err := s.CreateRole(ctx, role); err != nil {
+		t.Fatalf("create role: %v", err)
+	}
+	key := &model.APIKey{
+		KeyHash: HashAPIKey("faucet_expired_but_enabled"), KeyPrefix: "faucet_e", Label: "Expired but enabled",
+		RoleID: role.ID, IsActive: true,
+	}
+	if err := s.CreateAPIKey(ctx, key); err != nil {
+		t.Fatalf("create key: %v", err)
+	}
+	if _, err := s.db.ExecContext(ctx, "UPDATE api_keys SET expires_at = ? WHERE id = ?", time.Now().Add(-24*time.Hour), key.ID); err != nil {
+		t.Fatalf("expire key: %v", err)
+	}
+	if err := s.PermanentlyDeleteAPIKey(ctx, key.ID, 1); !errors.Is(err, ErrAPIKeyMustBeRevoked) {
+		t.Fatalf("expired active key deletion error = %v, want ErrAPIKeyMustBeRevoked", err)
+	}
+	if err := s.PermanentlyDeleteAPIKey(ctx, key.ID, 0); !errors.Is(err, ErrDeletionActorRequired) {
+		t.Fatalf("missing audit actor error = %v, want ErrDeletionActorRequired", err)
+	}
+}
+
+func TestConcurrentRoleDeleteAndAPIKeyCreate(t *testing.T) {
+	s := newTestStore(t)
+	ctx := context.Background()
+	role := &model.Role{Name: "concurrent", IsActive: false}
+	if err := s.CreateRole(ctx, role); err != nil {
+		t.Fatalf("create role: %v", err)
+	}
+	const raw = "faucet_concurrent_key_creation"
+	key := &model.APIKey{KeyHash: HashAPIKey(raw), KeyPrefix: "faucet_c", Label: "Concurrent", RoleID: role.ID, IsActive: true}
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	var createErr, deleteErr error
+	wg.Add(2)
+	go func() { defer wg.Done(); <-start; createErr = s.CreateAPIKey(ctx, key) }()
+	go func() { defer wg.Done(); <-start; deleteErr = s.PermanentlyDeleteRole(ctx, role.ID, 1) }()
+	close(start)
+	wg.Wait()
+
+	switch {
+	case deleteErr == nil:
+		if createErr == nil {
+			t.Fatal("role delete and API key create both succeeded")
+		}
+		if _, err := s.GetRole(ctx, role.ID); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("role should be deleted when delete wins; lookup error = %v", err)
+		}
+		if _, err := s.GetAPIKeyByHash(ctx, HashAPIKey(raw)); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("key should not exist when role delete wins; lookup error = %v", err)
+		}
+	case errors.Is(deleteErr, ErrRoleHasAPIKeys) && createErr == nil:
+		if _, err := s.GetRole(ctx, role.ID); err != nil {
+			t.Fatalf("role should survive when key creation wins: %v", err)
+		}
+		if _, err := s.GetAPIKeyByHash(ctx, HashAPIKey(raw)); err != nil {
+			t.Fatalf("key should survive when key creation wins: %v", err)
+		}
+	default:
+		t.Fatalf("unexpected concurrent outcome: create=%v delete=%v", createErr, deleteErr)
 	}
 }
 

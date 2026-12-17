@@ -1,5 +1,15 @@
 import { test, expect } from '@playwright/test';
+import { mkdirSync } from 'node:fs';
 import path from 'node:path';
+
+function screenshotPath(name: string): string {
+  const artifactDir = path.resolve(
+    process.env.FAUCET_TEST_ARTIFACT_DIR || path.resolve(process.cwd(), '../../Development/V0.1.15-syntone.6.5'),
+  );
+  const screenshot = path.join(artifactDir, 'Screenshots', name);
+  mkdirSync(path.dirname(screenshot), { recursive: true });
+  return screenshot;
+}
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => { if (!localStorage.getItem('faucet_locale')) localStorage.setItem('faucet_locale', 'en-US'); });
@@ -21,7 +31,7 @@ test('switches language without reloading or losing the login form and persists 
   await expect(password).toHaveValue('not-a-real-secret');
   await expect(page.getByRole('button', { name: '登录', exact: true })).toBeVisible();
 
-  const screenshot = path.resolve(process.cwd(), '../../Development/I18n/Screenshots/login-zh-CN.png');
+  const screenshot = screenshotPath('login-zh-CN.png');
   await page.screenshot({ path: screenshot, fullPage: true });
   await page.reload();
   await expect(page.getByRole('heading', { name: '登录 Faucet' })).toBeVisible();
@@ -34,7 +44,7 @@ test('switches back to English immediately', async ({ page }) => {
   await page.getByLabel('语言').selectOption('en-US');
   await expect(page.getByRole('heading', { name: 'Sign in to Faucet' })).toBeVisible();
   await expect(page.locator('html')).toHaveAttribute('lang', 'en-US');
-  await page.screenshot({ path: path.resolve(process.cwd(), '../../Development/I18n/Screenshots/login-en-US.png'), fullPage: true });
+  await page.screenshot({ path: screenshotPath('login-en-US.png'), fullPage: true });
 });
 
 test('keeps the language control usable on a narrow screen', async ({ page }) => {
@@ -42,7 +52,7 @@ test('keeps the language control usable on a narrow screen', async ({ page }) =>
   await page.getByLabel('Language').selectOption('zh-CN');
   await expect(page.getByLabel('语言')).toBeVisible();
   await expect(page.getByRole('heading', { name: '登录 Faucet' })).toBeVisible();
-  await page.screenshot({ path: path.resolve(process.cwd(), '../../Development/I18n/Screenshots/login-mobile-zh-CN.png'), fullPage: true });
+  await page.screenshot({ path: screenshotPath('login-mobile-zh-CN.png'), fullPage: true });
 });
 
 test('follows the browser language when the preference is set to system', async ({ browser }) => {
@@ -76,11 +86,11 @@ test('first-run setup exposes the switcher and localizes its form', async ({ bro
   await page.route('**/api/v1/setup', (route) => route.fulfill({ json: { needs_setup: true } }));
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'Welcome to Faucet' })).toBeVisible();
-  await page.screenshot({ path: path.resolve(process.cwd(), '../../Development/I18n/Screenshots/setup-en-US.png'), fullPage: true });
+  await page.screenshot({ path: screenshotPath('setup-en-US.png'), fullPage: true });
   await page.getByLabel('Language').selectOption('zh-CN');
   await expect(page.getByRole('heading', { name: '欢迎使用 Faucet' })).toBeVisible();
   await expect(page.getByRole('button', { name: '创建账户' })).toBeVisible();
-  await page.screenshot({ path: path.resolve(process.cwd(), '../../Development/I18n/Screenshots/setup-zh-CN.png'), fullPage: true });
+  await page.screenshot({ path: screenshotPath('setup-zh-CN.png'), fullPage: true });
   await context.close();
 });
 
@@ -103,12 +113,12 @@ test('renders the Chinese locale across all authenticated pages', async ({ page 
 
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
-  await page.screenshot({ path: path.resolve(process.cwd(), '../../Development/I18n/Screenshots/dashboard-en-US.png'), fullPage: true });
+  await page.screenshot({ path: screenshotPath('dashboard-en-US.png'), fullPage: true });
   await page.getByLabel('Language').selectOption('zh-CN');
   await expect(page.getByRole('heading', { name: '概览' })).toBeVisible();
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
   await expect(page).toHaveTitle('概览 | Faucet');
-  await page.screenshot({ path: path.resolve(process.cwd(), '../../Development/I18n/Screenshots/dashboard-zh-CN.png'), fullPage: true });
+  await page.screenshot({ path: screenshotPath('dashboard-zh-CN.png'), fullPage: true });
 
   const pages = [
     ['/services', '数据源管理'], ['/schema', '数据库架构'], ['/api-explorer', 'API 调试'],
@@ -119,13 +129,13 @@ test('renders the Chinese locale across all authenticated pages', async ({ page 
     await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible();
     if (url === '/mcp-config') {
       await expect(page.getByText('在 SQL Server 和 PostgreSQL 系统目录中搜索对象名称、字段名和注释，并按 API 密钥权限过滤结果。')).toBeVisible();
-      await expect(page.getByText('读取 1 至 20 张明确指定的数据表的字段、键、索引和注释；逐表检查访问权限。')).toBeVisible();
+      await expect(page.getByText('批量描述最多 20 张明确指定的数据表或视图，并逐个检查权限。')).toBeVisible();
       await page.getByLabel('语言').selectOption('en-US');
       await expect(page.getByText('Search SQL Server and PostgreSQL catalog names, columns and comments. Results are filtered by API key permissions.')).toBeVisible();
       await page.getByLabel('Language').selectOption('zh-CN');
     }
     await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
-    await page.screenshot({ path: path.resolve(process.cwd(), `../../Development/I18n/Screenshots/${url.slice(1)}-zh-CN.png`), fullPage: true });
+    await page.screenshot({ path: screenshotPath(`${url.slice(1)}-zh-CN.png`), fullPage: true });
   }
   await page.getByLabel('语言').selectOption('en-US');
   await expect(page).toHaveTitle('Settings | Faucet');
@@ -134,6 +144,6 @@ test('renders the Chinese locale across all authenticated pages', async ({ page 
     await page.locator(`a[href="${url}"]`).first().click();
     await expect(page.getByRole('heading', { name: heading, exact: true })).toBeVisible();
     await expect(page.locator('html')).toHaveAttribute('lang', 'en-US');
-    await page.screenshot({ path: path.resolve(process.cwd(), `../../Development/I18n/Screenshots/${url.slice(1)}-en-US.png`), fullPage: true });
+    await page.screenshot({ path: screenshotPath(`${url.slice(1)}-en-US.png`), fullPage: true });
   }
 });

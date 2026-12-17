@@ -19,6 +19,7 @@ import (
 	"github.com/faucetdb/faucet/internal/config"
 	"github.com/faucetdb/faucet/internal/connector"
 	"github.com/faucetdb/faucet/internal/model"
+	"github.com/faucetdb/faucet/internal/rbac"
 	"github.com/faucetdb/faucet/internal/service"
 )
 
@@ -867,6 +868,11 @@ func (h *SystemHandler) UpdateRole(w http.ResponseWriter, r *http.Request) {
 // DeleteRole removes a role by ID.
 // DELETE /api/v1/system/role/{roleId}
 func (h *SystemHandler) DeleteRole(w http.ResponseWriter, r *http.Request) {
+	principal := rbac.PrincipalFromContext(r.Context())
+	if principal == nil || principal.Type != rbac.PrincipalAdmin || !principal.IsAdmin || principal.AdminID <= 0 {
+		writeError(w, http.StatusForbidden, "administrator session required")
+		return
+	}
 	idStr := chi.URLParam(r, "roleId")
 	id, err := strconv.ParseInt(idStr, 10, 64)
 	if err != nil {
@@ -874,9 +880,17 @@ func (h *SystemHandler) DeleteRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.store.DeleteRole(r.Context(), id); err != nil {
+	if err := h.store.PermanentlyDeleteRole(r.Context(), id, principal.AdminID); err != nil {
 		if errors.Is(err, config.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "Role not found: "+idStr)
+			return
+		}
+		if errors.Is(err, config.ErrRoleMustBeInactive) {
+			writeError(w, http.StatusConflict, "Role must be inactive before permanent deletion", map[string]interface{}{"role_id": id})
+			return
+		}
+		if errors.Is(err, config.ErrRoleHasAPIKeys) {
+			writeError(w, http.StatusConflict, "Role still has associated API keys; revoke and permanently delete those keys first", map[string]interface{}{"role_id": id})
 			return
 		}
 		writeError(w, http.StatusInternalServerError, "Failed to delete role: "+err.Error())
@@ -1176,6 +1190,38 @@ func (h *SystemHandler) RevokeAPIKey(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// PermanentlyDeleteAPIKey removes an already revoked API key.
+// DELETE /api/v1/system/api-key/{keyId}/permanent
+func (h *SystemHandler) PermanentlyDeleteAPIKey(w http.ResponseWriter, r *http.Request) {
+	principal := rbac.PrincipalFromContext(r.Context())
+	if principal == nil || principal.Type != rbac.PrincipalAdmin || !principal.IsAdmin || principal.AdminID <= 0 {
+		writeError(w, http.StatusForbidden, "administrator session required")
+		return
+	}
+	idStr := chi.URLParam(r, "keyId")
+	id, err := strconv.ParseInt(idStr, 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "Invalid key ID: "+idStr)
+		return
+	}
+	if err := h.store.PermanentlyDeleteAPIKey(r.Context(), id, principal.AdminID); err != nil {
+		if errors.Is(err, config.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "API key not found: "+idStr)
+			return
+		}
+		if errors.Is(err, config.ErrAPIKeyMustBeRevoked) {
+			writeError(w, http.StatusConflict, "API key must be revoked before permanent deletion", map[string]interface{}{"key_id": id})
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "Failed to permanently delete API key")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"success": true,
+		"message": "API key permanently deleted",
+	})
+}
+
 // ---------------------------------------------------------------------------
 // MCP configuration info
 // ---------------------------------------------------------------------------
@@ -1199,6 +1245,8 @@ func (h *SystemHandler) MCPInfo(w http.ResponseWriter, r *http.Request) {
 
 	// Keep in sync with the tools registered in internal/mcp/tools.go.
 	tools := []map[string]interface{}{
+		{"name": "faucet_search_knowledge", "description": "Search approved business knowledge visible to the caller's role; search results never return SQL or query text", "read_only": true},
+		{"name": "faucet_get_knowledge", "description": "Read one approved business knowledge item, subject to knowledge and related schema permissions", "read_only": true},
 		{"name": "faucet_list_services", "description": "List the database services the caller's role can access, with driver and access mode", "read_only": true},
 		{"name": "faucet_list_tables", "description": "List tables in a service with approximate row counts and column summaries", "read_only": true},
 		{"name": "faucet_search_schema", "description": "Search SQL Server and PostgreSQL catalog names, columns and comments with API-key permission filtering", "read_only": true},

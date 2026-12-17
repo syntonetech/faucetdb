@@ -443,19 +443,60 @@ func (s *Store) UpdateRole(ctx context.Context, role *model.Role) error {
 	return nil
 }
 
-// DeleteRole removes a role by ID. Associated role_access rows are cascade
-// deleted by the foreign key constraint.
-func (s *Store) DeleteRole(ctx context.Context, id int64) error {
-	result, err := s.db.ExecContext(ctx, "DELETE FROM roles WHERE id = ?", id)
-	if err != nil {
-		return fmt.Errorf("delete role: %w", err)
+// PermanentlyDeleteRole conditionally deletes a role and writes its audit row
+// in the same transaction. DELETE ... RETURNING is the transaction's first
+// statement so SQLite serializes this check with concurrent API-key inserts;
+// either the delete wins and a later key insert fails its FK, or the key wins
+// and the NOT EXISTS predicate refuses the delete.
+func (s *Store) PermanentlyDeleteRole(ctx context.Context, id, actorAdminID int64) error {
+	if actorAdminID <= 0 {
+		return ErrDeletionActorRequired
 	}
-	n, err := result.RowsAffected()
+	tx, err := s.db.BeginTxx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("delete role rows affected: %w", err)
+		return fmt.Errorf("begin permanent role deletion: %w", err)
 	}
-	if n == 0 {
-		return ErrNotFound
+	defer tx.Rollback()
+
+	var name string
+	err = tx.QueryRowxContext(ctx, `DELETE FROM roles
+		WHERE id = ? AND is_active = 0
+		AND NOT EXISTS (SELECT 1 FROM api_keys WHERE role_id = roles.id)
+		RETURNING name`, id).Scan(&name)
+	if err == sql.ErrNoRows {
+		var role struct {
+			IsActive bool `db:"is_active"`
+		}
+		if getErr := tx.GetContext(ctx, &role, "SELECT is_active FROM roles WHERE id = ?", id); getErr != nil {
+			if getErr == sql.ErrNoRows {
+				return ErrNotFound
+			}
+			return fmt.Errorf("check role for permanent deletion: %w", getErr)
+		}
+		if role.IsActive {
+			return ErrRoleMustBeInactive
+		}
+		var keyCount int
+		if countErr := tx.GetContext(ctx, &keyCount, "SELECT COUNT(*) FROM api_keys WHERE role_id = ?", id); countErr != nil {
+			return fmt.Errorf("count API keys for role: %w", countErr)
+		}
+		if keyCount > 0 {
+			return ErrRoleHasAPIKeys
+		}
+		// A concurrent role update may have changed the row during the
+		// conditional delete. Fail closed rather than retrying implicitly.
+		return ErrRoleMustBeInactive
+	}
+	if err != nil {
+		return fmt.Errorf("permanently delete role: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO system_deletion_audit
+		(actor_admin_id, action, resource_id, resource_name)
+		VALUES (?, 'role_permanently_deleted', ?, ?)`, actorAdminID, id, name); err != nil {
+		return fmt.Errorf("audit permanent role deletion: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit permanent role deletion: %w", err)
 	}
 	return nil
 }
@@ -747,6 +788,50 @@ func (s *Store) RevokeAPIKey(ctx context.Context, id int64) error {
 	}
 	if n == 0 {
 		return ErrNotFound
+	}
+	return nil
+}
+
+// PermanentlyDeleteAPIKey removes only a revoked API key. It deliberately
+// stores no key hash or plaintext in the audit; key_prefix is the same short
+// identifier already returned to administrators.
+func (s *Store) PermanentlyDeleteAPIKey(ctx context.Context, id, actorAdminID int64) error {
+	if actorAdminID <= 0 {
+		return ErrDeletionActorRequired
+	}
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin permanent API key deletion: %w", err)
+	}
+	defer tx.Rollback()
+
+	var keyPrefix, label string
+	err = tx.QueryRowxContext(ctx, `DELETE FROM api_keys
+		WHERE id = ? AND is_active = 0
+		RETURNING key_prefix, label`, id).Scan(&keyPrefix, &label)
+	if err == sql.ErrNoRows {
+		var active bool
+		if getErr := tx.GetContext(ctx, &active, "SELECT is_active FROM api_keys WHERE id = ?", id); getErr != nil {
+			if getErr == sql.ErrNoRows {
+				return ErrNotFound
+			}
+			return fmt.Errorf("check API key for permanent deletion: %w", getErr)
+		}
+		if active {
+			return ErrAPIKeyMustBeRevoked
+		}
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("permanently delete API key: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO system_deletion_audit
+		(actor_admin_id, action, resource_id, resource_name, key_prefix)
+		VALUES (?, 'api_key_permanently_deleted', ?, ?, ?)`, actorAdminID, id, label, keyPrefix); err != nil {
+		return fmt.Errorf("audit permanent API key deletion: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit permanent API key deletion: %w", err)
 	}
 	return nil
 }

@@ -189,6 +189,7 @@ func (s *Server) setupRouter() {
 				r.Post("/api-key", sysHandler.CreateAPIKey)
 				r.Put("/api-key/{keyId}", sysHandler.UpdateAPIKey)
 				r.Delete("/api-key/{keyId}", sysHandler.RevokeAPIKey)
+				r.Delete("/api-key/{keyId}/permanent", sysHandler.PermanentlyDeleteAPIKey)
 
 				// MCP configuration info
 				r.Get("/mcp", sysHandler.MCPInfo)

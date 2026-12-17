@@ -278,7 +278,7 @@ function AddAdminModal({ open, onClose, onAdded }: { open: boolean; onClose: () 
         <p class="text-sm text-fg-muted">{t('settingsPage.addAdminHelp')}</p>
         {saveError && <Notice tone="bad" title={t('settingsPage.notAdded')}>{saveError}</Notice>}
         <Field label={t('settingsPage.name')} htmlFor={nameId} optional>
-          <Input id={nameId} value={name} onValue={setName} autoComplete="off" placeholder="Ana Lopez" />
+          <Input id={nameId} value={name} onValue={setName} autoComplete="off" placeholder={t('settingsPage.namePlaceholder')} />
         </Field>
         <Field label={t('auth.email')} htmlFor={emailId} error={errors.email}>
           <Input

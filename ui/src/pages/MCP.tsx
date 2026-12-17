@@ -46,8 +46,23 @@ interface MCPInfo {
 const KEY_PLACEHOLDER = 'YOUR_API_KEY';
 
 const localizedToolDescriptions: Record<string, string> = {
+  faucet_search_knowledge: 'mcp.toolDescriptions.searchKnowledge',
+  faucet_get_knowledge: 'mcp.toolDescriptions.getKnowledge',
+  faucet_list_services: 'mcp.toolDescriptions.listServices',
+  faucet_list_tables: 'mcp.toolDescriptions.listTables',
   faucet_search_schema: 'mcp.toolDescriptions.searchSchema',
+  faucet_describe_table: 'mcp.toolDescriptions.describeTable',
   faucet_describe_tables: 'mcp.toolDescriptions.describeTables',
+  faucet_query: 'mcp.toolDescriptions.query',
+  faucet_insert: 'mcp.toolDescriptions.insert',
+  faucet_update: 'mcp.toolDescriptions.update',
+  faucet_delete: 'mcp.toolDescriptions.delete',
+  faucet_raw_sql: 'mcp.toolDescriptions.rawSql',
+};
+
+const localizedResourceDescriptions: Record<string, string> = {
+  'faucet://services': 'mcp.resourceDescriptions.services',
+  'faucet://schema/{service}': 'mcp.resourceDescriptions.schema',
 };
 
 /** True when a URL points at this machine, so cloud services can't reach it. */
@@ -127,7 +142,7 @@ function clientSamples(url: string, origin: string, key: string, t: (key: string
       code: json({ mcpServers: { faucet: { command: 'npx', args: remoteArgs } } }),
     },
     {
-      label: 'Same machine',
+      label: t('mcp.sameMachineLabel'),
       note: (
         <>
           <p>
@@ -167,7 +182,7 @@ function clientSamples(url: string, origin: string, key: string, t: (key: string
       code: json({ type: 'mcp', server_label: 'faucet', server_url: url, headers: { 'X-API-Key': key }, require_approval: 'never' }),
     },
     {
-      label: 'Test with curl',
+      label: t('mcp.curlLabel'),
       note: t('mcp.curlTestHelp'),
       code:
         `curl -sS -X POST ${url} \\\n` +
@@ -336,7 +351,7 @@ export function MCP() {
                   {(info?.resources || []).map((r) => (
                     <li key={r.uri} class="px-5 py-3">
                       <p class="font-mono text-[13px] text-fg break-all">{r.uri}</p>
-                      <p class="text-sm text-fg-muted mt-0.5">{r.description}</p>
+                      <p class="text-sm text-fg-muted mt-0.5">{localizedResourceDescriptions[r.uri] ? t(localizedResourceDescriptions[r.uri]) : r.description}</p>
                     </li>
                   ))}
                 </ul>

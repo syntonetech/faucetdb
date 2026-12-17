@@ -39,7 +39,7 @@ SQLite, introspects their schemas, and generates REST APIs with filtering,
 pagination, RBAC and an OpenAPI 3.1 spec. 'faucet serve' also exposes an MCP
 server for AI agents at /mcp (API key in the X-API-Key header).
 
-Docs: https://wiki.faucetdb.ai`,
+Project guide: https://github.com/syntonetech/faucetdb#readme`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}

@@ -342,7 +342,7 @@ func runServe(host string, port int, noUI, dev bool) error {
 		telemetry.PrintNotice()
 		tracker.Start()
 		defer tracker.Shutdown()
-		logger.Info("telemetry enabled", "docs", "https://github.com/faucetdb/faucet/blob/main/TELEMETRY.md")
+		logger.Info("telemetry enabled", "docs", "https://github.com/syntonetech/faucetdb/blob/main/TELEMETRY.md")
 	} else {
 		logger.Info("telemetry disabled")
 	}

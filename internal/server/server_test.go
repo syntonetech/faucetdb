@@ -741,6 +741,11 @@ func TestRoleCRUD(t *testing.T) {
 		t.Errorf("update name = %v, want read-write", updateResp["name"])
 	}
 
+	// Permanent deletion requires an inactive role.
+	deactivateBody := jsonBody(t, map[string]interface{}{"is_active": false})
+	rr = env.doAuth(t, "PUT", "/api/v1/system/role/"+roleIDStr, deactivateBody, token)
+	assertStatus(t, rr, http.StatusOK)
+
 	// --- Delete ---
 	rr = env.doAuth(t, "DELETE", "/api/v1/system/role/"+roleIDStr, nil, token)
 	assertStatus(t, rr, http.StatusOK)
@@ -1451,6 +1456,8 @@ func TestMCPInfo_ToolStructure(t *testing.T) {
 	}
 
 	expectedTools := []string{
+		"faucet_search_knowledge",
+		"faucet_get_knowledge",
 		"faucet_list_services",
 		"faucet_list_tables",
 		"faucet_search_schema",

@@ -20,6 +20,8 @@ type ImportPreview = { plan_token: string; file_sha256: string; expires_in_secon
 type ReviewPreview = { plan_token: string; action: string; count: number; items: { id: number; key: string; kind: string; revision: number; review_status: string }[] };
 
 const base = (service: string) => `/api/v1/system/knowledge/service/${encodeURIComponent(service)}`;
+const knowledgeKinds: ExchangeItem['kind'][] = ['A', 'B', 'C', 'D', 'E'];
+const knowledgeArtifactTypes = ['verified_sql', 'query_template', 'statistical_definition', 'business_term', 'special_rule', 'common_error'];
 
 function emptyItem(kind: ExchangeItem['kind']): ExchangeItem {
   const payloads: Record<ExchangeItem['kind'], Record<string, unknown>> = {
@@ -43,6 +45,31 @@ function asExchange(record: KnowledgeRecord): ExchangeItem {
 
 export function BusinessKnowledge() {
   const { t } = useI18n();
+  const kindName = (kind: string) => knowledgeKinds.includes(kind as ExchangeItem['kind'])
+    ? t(`knowledge.kindName.${kind}`)
+    : t('knowledge.unknownKind');
+  const artifactTypeName = (value: unknown) => typeof value === 'string' && knowledgeArtifactTypes.includes(value)
+    ? t(`knowledge.artifactType.${value}`)
+    : t('knowledge.unknownArtifactType');
+  const reviewActionName = (action: string) => action === 'approve'
+    ? t('knowledge.reviewActionApprove')
+    : action === 'revoke' ? t('knowledge.reviewActionRevoke') : t('knowledge.unknownAction');
+  const importActionName = (action: string) => {
+    switch (action) {
+      case 'create': return t('knowledge.importActionCreate');
+      case 'update': return t('knowledge.importActionUpdate');
+      case 'unchanged': return t('knowledge.importActionUnchanged');
+      default: return t('knowledge.unknownAction');
+    }
+  };
+  const sensitivityName = (sensitivity: string) => {
+    switch (sensitivity) {
+      case 'public': return t('knowledge.sensitivityPublic');
+      case 'internal': return t('knowledge.sensitivityInternal');
+      case 'restricted': return t('knowledge.sensitivityRestricted');
+      default: return t('knowledge.unknownSensitivity');
+    }
+  };
   const [services, setServices] = useState<Service[]>([]);
   const [service, setService] = useState('');
   const [items, setItems] = useState<KnowledgeRecord[]>([]);
@@ -71,6 +98,10 @@ export function BusinessKnowledge() {
   const [approveImport, setApproveImport] = useState(false);
   const [reviewPreview, setReviewPreview] = useState<ReviewPreview | null>(null);
   const [driftItems, setDriftItems] = useState<{ id: number; key: string; reason: string }[]>([]);
+  const editorItem = useMemo<Partial<ExchangeItem> | null>(() => {
+    try { return JSON.parse(editor) as Partial<ExchangeItem>; } catch { return null; }
+  }, [editor]);
+  const editorKind = editorItem?.kind || editing?.kind || newKind;
 
   useEffect(() => {
     apiFetch<{ resource?: Service[] }>('/api/v1/system/service')
@@ -223,7 +254,7 @@ export function BusinessKnowledge() {
       <section class="rounded-lg border border-line bg-panel p-4 flex flex-col gap-3">
         <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
           <label class="flex flex-col gap-1 text-sm"><span>{t('knowledge.service')}</span><select class={INPUT_CLASS} value={service} onChange={(e) => setService((e.target as HTMLSelectElement).value)}>{services.map((s) => <option key={s.name} value={s.name}>{s.name} · {s.driver}</option>)}</select></label>
-          <label class="flex flex-col gap-1 text-sm"><span>{t('knowledge.kind')}</span><select class={INPUT_CLASS} value={kind} onChange={(e) => setKind((e.target as HTMLSelectElement).value)}><option value="">{t('knowledge.all')}</option>{['A','B','C','D','E'].map((value) => <option value={value}>{value}</option>)}</select></label>
+          <label class="flex flex-col gap-1 text-sm"><span>{t('knowledge.kind')}</span><select class={INPUT_CLASS} value={kind} onChange={(e) => setKind((e.target as HTMLSelectElement).value)}><option value="">{t('knowledge.all')}</option>{knowledgeKinds.map((value) => <option key={value} value={value}>{kindName(value)}</option>)}</select></label>
           <label class="flex flex-col gap-1 text-sm"><span>{t('knowledge.reviewStatus')}</span><select class={INPUT_CLASS} value={reviewStatus} onChange={(e) => setReviewStatus((e.target as HTMLSelectElement).value)}><option value="">{t('knowledge.all')}</option><option value="needs_review">{t('knowledge.needsReview')}</option><option value="verified">{t('knowledge.verified')}</option><option value="revoked">{t('knowledge.revoked')}</option></select></label>
           <label class="flex flex-col gap-1 text-sm"><span>{t('knowledge.state')}</span><select class={INPUT_CLASS} value={state} onChange={(e) => setState((e.target as HTMLSelectElement).value)}><option value="">{t('knowledge.all')}</option><option value="current">{t('knowledge.current')}</option><option value="stale">{t('knowledge.stale')}</option><option value="retired">{t('knowledge.retired')}</option></select></label>
           <label class="flex flex-col gap-1 text-sm"><span>{t('knowledge.target')}</span><input class={INPUT_CLASS} value={target} onInput={(e) => setTarget((e.target as HTMLInputElement).value)} placeholder={t('knowledge.targetPlaceholder')} /></label>
@@ -241,8 +272,8 @@ export function BusinessKnowledge() {
       </section>
 
       {reviewPreview && <section class="rounded-lg border border-warn/40 bg-warn/5 p-4 flex flex-col gap-3" aria-live="polite">
-        <div><h2 class="font-semibold text-fg">{t('knowledge.reviewPreviewTitle', { action: reviewPreview.action, count: reviewPreview.count })}</h2><p class="text-sm text-fg-muted">{t('knowledge.reviewPreviewHelp')}</p></div>
-        <div class="max-h-56 overflow-auto text-xs font-mono">{reviewPreview.items.slice(0, 100).map((item) => <div key={item.id}>{item.id} · r{item.revision} · {item.kind} · {item.key}</div>)}{reviewPreview.items.length > 100 && <div>… {t('knowledge.previewMore', { count: reviewPreview.items.length - 100 })}</div>}</div>
+        <div><h2 class="font-semibold text-fg">{t('knowledge.reviewPreviewTitle', { action: reviewActionName(reviewPreview.action), count: reviewPreview.count })}</h2><p class="text-sm text-fg-muted">{t('knowledge.reviewPreviewHelp')}</p></div>
+        <div class="max-h-56 overflow-auto text-xs">{reviewPreview.items.slice(0, 100).map((item) => <div key={item.id}>{item.id} · r{item.revision} · <span data-testid="knowledge-review-preview-kind">{kindName(item.kind)}</span> · {item.key}</div>)}{reviewPreview.items.length > 100 && <div>… {t('knowledge.previewMore', { count: reviewPreview.items.length - 100 })}</div>}</div>
         <div class="flex gap-2"><button class={buttonClass('primary')} type="button" disabled={busy} onClick={applyReview}>{t('knowledge.confirmReview')}</button><button class={buttonClass('secondary')} type="button" onClick={() => setReviewPreview(null)}>{t('common.cancel')}</button></div>
       </section>}
 
@@ -252,7 +283,7 @@ export function BusinessKnowledge() {
           <tbody>{items.map((item) => <tr key={item.id} class="border-t border-line align-top">
             <td class="p-3"><input type="checkbox" checked={selected.includes(item.id)} onChange={() => toggleSelected(item.id)} aria-label={t('knowledge.selectItem', { title: item.title })} /></td>
             <td class="p-3 min-w-[220px]"><div class="font-medium text-fg">{item.title}</div><div class="mt-0.5 text-xs text-fg-muted">{item.key} · {item.locale}</div><div class="mt-1 max-w-[360px] whitespace-pre-wrap break-words text-xs text-fg-muted">{item.description}</div>{item.reviewed_at && <div class="mt-1 text-[11px] text-fg-faint">{t('knowledge.reviewedAt', { date: new Date(item.reviewed_at).toLocaleString() })}</div>}</td>
-            <td class="p-3">{item.kind}</td><td class="p-3 max-w-[220px] break-words text-xs">{item.targets?.map((target) => `${target.schema_name}.${target.object_name}${target.column_name ? `.${target.column_name}` : ''}`).join(', ') || t('knowledge.serviceScoped')}</td>
+            <td class="p-3"><div>{kindName(item.kind)}</div>{item.kind === 'E' && <div class="mt-1 text-xs text-fg-muted">{artifactTypeName(item.payload?.artifact_type)}</div>}</td><td class="p-3 max-w-[220px] break-words text-xs">{item.targets?.map((target) => `${target.schema_name}.${target.object_name}${target.column_name ? `.${target.column_name}` : ''}`).join(', ') || t('knowledge.serviceScoped')}</td>
             <td class="p-3">{t(`knowledge.${item.review_status === 'needs_review' ? 'needsReview' : item.review_status}`)}</td><td class="p-3">{t(`knowledge.${item.state}`)}</td><td class="p-3 font-mono">{item.revision}</td>
             <td class="p-3 whitespace-nowrap"><button class="text-brand-fg hover:underline" type="button" onClick={() => openEdit(item)}>{t('common.edit')}</button><button class="ml-3 text-bad hover:underline" type="button" onClick={() => void deleteItem(item)}>{t('common.delete')}</button></td>
           </tr>)}</tbody>
@@ -262,21 +293,21 @@ export function BusinessKnowledge() {
       </section>
 
       <section class="rounded-lg border border-line bg-panel p-4 flex flex-col gap-3">
-        <div><h2 class="font-semibold text-fg">{t('knowledge.importTitle')}</h2><p class="mt-1 text-sm text-fg-muted">{t('knowledge.importHelp')}</p></div>
+        <div><h2 class="font-semibold text-fg">{t('knowledge.importTitle')}</h2><p class="mt-1 text-sm text-fg-muted">{t('knowledge.importHelp')}</p><p class="mt-1 text-xs text-fg-muted">{t('knowledge.kindCodeHelp')}</p></div>
         <div class="flex flex-wrap items-center gap-3"><input type="file" accept="application/json,.json" onChange={(e) => { const file=(e.target as HTMLInputElement).files?.[0] || null; setImportFile(file); setImportPreview(null); setImportDetail(null); setImportPreviewOffset(0); setError(''); }} /><button class={buttonClass('secondary')} type="button" disabled={busy || !importFile} onClick={previewImport}>{t('knowledge.previewImport')}</button>{importFile && <span class="text-xs text-fg-muted">{importFile.name} · {(importFile.size / 1024 / 1024).toFixed(2)} MiB</span>}</div>
         {importPreview && <div class="rounded-md border border-line bg-panel-2 p-3 flex flex-col gap-3">
           <div class="text-sm font-medium">{t('knowledge.importPreviewSummary', { create: importPreview.counts.create || 0, update: importPreview.counts.update || 0, unchanged: importPreview.counts.unchanged || 0, duplicates: importPreview.counts.duplicate_candidates || 0 })}</div>
           <p class="text-xs text-fg-muted">{t('knowledge.importReviewDetails')}</p>
           <div class="text-xs font-mono">SHA-256: {importPreview.file_sha256}</div>
           <div class="flex items-center justify-between text-xs text-fg-muted"><span>{t('knowledge.importPreviewRange', { start: importPreview.items.length ? importPreviewOffset + 1 : 0, end: Math.min(importPreviewOffset + 50, importPreview.items.length), total: importPreview.items.length })}</span><div class="flex gap-2"><button class={buttonClass('secondary', 'sm')} type="button" disabled={importDetailBusy || importPreviewOffset === 0} onClick={() => { setImportPreviewOffset(Math.max(0, importPreviewOffset - 50)); setImportDetail(null); }}>{t('knowledge.previous')}</button><button class={buttonClass('secondary', 'sm')} type="button" disabled={importDetailBusy || importPreviewOffset + 50 >= importPreview.items.length} onClick={() => { setImportPreviewOffset(importPreviewOffset + 50); setImportDetail(null); }}>{t('knowledge.next')}</button></div></div>
-          <div class="max-h-[32rem] overflow-auto text-xs">{importPreview.items.slice(importPreviewOffset, importPreviewOffset + 50).map((item,index) => { const detailKey = `${item.key}\u0000${item.kind}`; const expanded = importDetail?.key === detailKey; return <div key={`${item.key}-${index}`} class="border-t border-line py-2">
-            <div class="flex flex-wrap items-center justify-between gap-2"><div class="font-medium">{item.action} · {item.kind} · {item.title} · {item.key}</div><button class="text-brand-fg hover:underline" type="button" disabled={importDetailBusy} onClick={() => void toggleImportDetail(item)}>{expanded ? t('knowledge.hideJson') : t('knowledge.viewJson')}</button></div>
-            <div>{t('knowledge.sensitivity')}: {item.sensitivity}{item.existing_sensitivity && item.existing_sensitivity !== item.sensitivity ? ` (${t('knowledge.previousSensitivity')}: ${item.existing_sensitivity})` : ''}</div>
+          <div class="max-h-[32rem] overflow-auto text-xs">{importPreview.items.slice(importPreviewOffset, importPreviewOffset + 50).map((item,index) => { const detailKey = `${item.key}\u0000${item.kind}`; const expanded = importDetail?.key === detailKey; return <div key={`${item.key}-${index}`} class="border-t border-line py-2" data-testid="knowledge-import-preview-item">
+            <div class="flex flex-wrap items-center justify-between gap-2"><div class="font-medium">{importActionName(item.action)} · <span data-testid="knowledge-import-preview-kind">{kindName(item.kind)}</span> · {item.title} · {item.key}</div><button class="text-brand-fg hover:underline" type="button" disabled={importDetailBusy} onClick={() => void toggleImportDetail(item)}>{expanded ? t('knowledge.hideJson') : t('knowledge.viewJson')}</button></div>
+            <div>{t('knowledge.sensitivity')}: {sensitivityName(item.sensitivity)}{item.existing_sensitivity && item.existing_sensitivity !== item.sensitivity ? ` (${t('knowledge.previousSensitivity')}: ${sensitivityName(item.existing_sensitivity)})` : ''}</div>
             {item.targets.length > 0 && <div>{t('knowledge.targets')}: {item.targets.map((target) => `${target.schema_name}.${target.object_name}${target.column_name ? `.${target.column_name}` : ''}`).join(', ')}</div>}
             {item.changed_fields?.length ? <div>{t('knowledge.changedFields')}: {item.changed_fields.join(', ')}</div> : null}
             {item.duplicate_candidates?.length ? <div class="text-warn">{t('knowledge.duplicateCandidates')}: {item.duplicate_candidates.map((candidate) => `${candidate.key}${candidate.id ? ` (#${candidate.id})` : ''}${candidate.state === 'in_import' ? ` (${t('knowledge.inCurrentImport')})` : ''}`).join(', ')}</div> : null}
             {item.expected_revision && <div>{t('knowledge.revision')}: r{item.expected_revision}</div>}
-            {expanded && importDetail && <pre class="mt-2 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded bg-panel p-2 text-[11px]">{JSON.stringify(importDetail.item, null, 2)}</pre>}
+            {expanded && importDetail && <><div class="mt-2 text-xs text-fg-muted" data-testid="knowledge-import-detail-summary"><span data-testid="knowledge-import-detail-kind">{kindName(importDetail.item.kind)}</span>{importDetail.item.kind === 'E' && <> · <span>{artifactTypeName(importDetail.item.payload?.artifact_type)}</span></>}<span class="block mt-1">{t('knowledge.kindCodeHelp')}</span></div><pre class="mt-2 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded bg-panel p-2 text-[11px]">{JSON.stringify(importDetail.item, null, 2)}</pre></>}
           </div>; })}</div>
           <label class="flex items-start gap-2 text-sm"><input type="checkbox" checked={approveImport} onChange={(e) => setApproveImport((e.target as HTMLInputElement).checked)} /><span>{t('knowledge.importApprove')}</span></label>
           {approveImport && <label class="flex flex-col gap-1 text-sm"><span>{t('knowledge.reviewNote')}</span><input class={INPUT_CLASS} value={reviewNote} maxLength={512} onInput={(e) => setReviewNote((e.target as HTMLInputElement).value)} /></label>}
@@ -289,7 +320,8 @@ export function BusinessKnowledge() {
       {editorOpen && <div class="fixed inset-0 z-50 bg-black/40 p-3 sm:p-8 overflow-auto" role="presentation" onClick={(e) => { if (e.target === e.currentTarget) closeEditor(); }}>
         <section class="mx-auto max-w-4xl rounded-lg border border-line bg-panel p-4 sm:p-6 flex flex-col gap-4" role="dialog" aria-modal="true" aria-labelledby="knowledge-editor-title">
           <header class="flex items-start justify-between gap-3"><div><h2 id="knowledge-editor-title" class="text-lg font-semibold">{editing ? t('knowledge.editTitle') : t('knowledge.addTitle')}</h2><p class="text-sm text-fg-muted">{t('knowledge.editorHelp')}</p></div><button class={buttonClass('secondary')} type="button" onClick={closeEditor}>{t('common.close')}</button></header>
-          {!editing && <label class="flex max-w-xs flex-col gap-1 text-sm"><span>{t('knowledge.kind')}</span><select class={INPUT_CLASS} value={newKind} onChange={(e) => setEditorKind((e.target as HTMLSelectElement).value)}>{['A','B','C','D','E'].map((value) => <option value={value}>{value}</option>)}</select></label>}
+          {!editing && <label class="flex max-w-xs flex-col gap-1 text-sm"><span>{t('knowledge.kind')}</span><select class={INPUT_CLASS} value={newKind} onChange={(e) => setEditorKind((e.target as HTMLSelectElement).value)}>{knowledgeKinds.map((value) => <option key={value} value={value}>{kindName(value)}</option>)}</select></label>}
+          <div class="rounded-md border border-line bg-panel-2 p-3 text-sm" data-testid="knowledge-editor-kind-summary"><div class="font-medium">{kindName(editorKind)}{editorKind === 'E' ? ` · ${artifactTypeName(editorItem?.payload?.artifact_type)}` : ''}</div><p class="mt-1 text-xs text-fg-muted">{t('knowledge.kindCodeHelp')}</p></div>
           <form class="flex flex-col gap-3" onSubmit={saveItem}>
             <label class="flex flex-col gap-1 text-sm"><span>{t('knowledge.jsonItem')}</span><textarea class={`${INPUT_CLASS} min-h-[360px] font-mono text-xs leading-5`} spellcheck={false} value={editor} onInput={(e) => setEditor((e.target as HTMLTextAreaElement).value)} /></label>
             <label class="flex flex-col gap-1 text-sm"><span>{t('knowledge.reviewNote')}</span><input class={INPUT_CLASS} value={reviewNote} maxLength={512} onInput={(e) => setReviewNote((e.target as HTMLInputElement).value)} /></label>

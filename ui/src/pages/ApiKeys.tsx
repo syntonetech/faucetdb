@@ -19,7 +19,7 @@ import {
   copyText,
   useId,
 } from '../components/ui';
-import { apiFetch, errorMessage } from '../hooks/useApi';
+import { ApiError, apiFetch, errorMessage } from '../hooks/useApi';
 import { formatDate, serverOrigin, shellQuote, timeAgo } from '../lib/format';
 import { useI18n } from '../i18n/provider';
 import type { TranslationFunction } from '../i18n';
@@ -244,6 +244,28 @@ export function ApiKeys() {
     }
   }
 
+  async function permanentlyDelete(k: ApiKey) {
+    const name = k.label || k.key_prefix;
+    const ok = await confirm({
+      title: t('apiKeys.permanentDeleteConfirmTitle', { name }),
+      body: t('apiKeys.permanentDeleteConfirm'),
+      confirmLabel: t('apiKeys.permanentlyDeleteKey'),
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await apiFetch(`/api/v1/system/api-key/${k.id}/permanent`, { method: 'DELETE' });
+      toast(t('apiKeys.keyPermanentlyDeleted', { name }));
+      loadKeys();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        toast(t('apiKeys.permanentDeleteConflict'), 'bad');
+      } else {
+        toast(errorMessage(err, t('apiKeys.permanentDeleteFailed')), 'bad');
+      }
+    }
+  }
+
   const createButton = (
     <Button variant="primary" icon="plus" onClick={() => setModal({ open: true })}>
       {t('apiKeys.createKey')}
@@ -346,6 +368,11 @@ export function ApiKeys() {
                         {t('apiKeys.revokeKey')}
                       </Button>
                     )}
+                    {!k.is_active && (
+                      <Button size="sm" variant="danger" onClick={() => permanentlyDelete(k)}>
+                        {t('apiKeys.permanentlyDeleteKey')}
+                      </Button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -434,7 +461,7 @@ function CreateKeyModal({ open, initialRoleId, roles, services, onClose, onCreat
 
   async function create() {
     if (!label.trim()) {
-      setLabelError('Name the key after what will use it, for example "billing-service" or "Claude Desktop".');
+      setLabelError(t('apiKeys.createLabelRequired'));
       return;
     }
     setLabelError(null);
@@ -446,10 +473,10 @@ function CreateKeyModal({ open, initialRoleId, roles, services, onClose, onCreat
       if (days > 0) body.expires_at = new Date(Date.now() + days * 86_400_000).toISOString();
       const res = await apiFetch<CreatedKey>('/api/v1/system/api-key', { method: 'POST', body });
       setCreated(res);
-      toast(`Key created: ${res.label}`);
+      toast(t('apiKeys.keyCreated', { name: res.label }));
       onCreated(res);
     } catch (err) {
-      setSaveError(errorMessage(err, 'Could not create the key'));
+      setSaveError(errorMessage(err, t('apiKeys.createFailed')));
     } finally {
       setSaving(false);
     }
@@ -458,9 +485,9 @@ function CreateKeyModal({ open, initialRoleId, roles, services, onClose, onCreat
   async function close() {
     if (created && !copied) {
       const ok = await confirm({
-        title: 'Close without copying the key?',
-        body: "Faucet can't show this key again. If you close now, you'll need to revoke it and create another.",
-        confirmLabel: 'Close anyway',
+        title: t('apiKeys.closeWithoutCopyTitle'),
+        body: t('apiKeys.closeWithoutCopyBody'),
+        confirmLabel: t('apiKeys.closeWithoutCopyConfirm'),
         danger: true,
       });
       if (!ok) return;
@@ -614,7 +641,7 @@ function CreateKeyModal({ open, initialRoleId, roles, services, onClose, onCreat
           {roles === null ? (
             <Skeleton class="h-9 w-full" />
           ) : (
-            <Select id={roleSel} value={roleId} onValue={setRoleId} options={list.map((r) => ({ value: String(r.id), label: r.is_active ? r.name : `${r.name} (inactive)` }))} />
+            <Select id={roleSel} value={roleId} onValue={setRoleId} options={list.map((r) => ({ value: String(r.id), label: r.is_active ? r.name : t('apiKeys.inactiveRoleOption', { name: r.name }) }))} />
           )}
         </Field>
         <Field label={t('apiKeys.expires')} htmlFor={expId}>

@@ -140,7 +140,7 @@ function DatabaseStep({ onSaved, onSkip }: { onSaved: (svc: ServiceRecord) => vo
       <div class="flex flex-wrap items-center gap-2 mt-8 pt-5 border-t border-line">
         <Button variant="ghost" onClick={onSkip}>{t('common.skipForNow')}</Button>
         <span class="flex-1" />
-        <DatabaseEditorActions editor={editor} saveLabel="Add database" />
+        <DatabaseEditorActions editor={editor} saveLabel={t('database.addDatabase')} />
       </div>
     </div>
   );

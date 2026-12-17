@@ -123,7 +123,39 @@ func (s *Store) migrate() error {
 			return fmt.Errorf("migration failed: %w\nSQL: %s", err, m)
 		}
 	}
-	return s.migrateKnowledgeV9()
+	if err := s.migrateKnowledgeV9(); err != nil {
+		return err
+	}
+	return s.migrateSystemDeletionAuditV10()
+}
+
+// migrateSystemDeletionAuditV10 adds durable, non-secret audit records for
+// administrator-only permanent deletion. It intentionally has no foreign
+// keys to roles or API keys so the audit survives the resource deletion.
+func (s *Store) migrateSystemDeletionAuditV10() error {
+	tx, err := s.db.Beginx()
+	if err != nil {
+		return fmt.Errorf("begin v10 migration: %w", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS system_deletion_audit (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		actor_admin_id INTEGER NOT NULL,
+		action TEXT NOT NULL CHECK(action IN ('api_key_permanently_deleted','role_permanently_deleted')),
+		resource_id INTEGER NOT NULL,
+		resource_name TEXT NOT NULL DEFAULT '',
+		key_prefix TEXT NOT NULL DEFAULT '',
+		created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+	)`); err != nil {
+		return fmt.Errorf("v10 migration failed: %w", err)
+	}
+	if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_system_deletion_audit_created ON system_deletion_audit(created_at, id)`); err != nil {
+		return fmt.Errorf("v10 migration failed: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit v10 migration: %w", err)
+	}
+	return nil
 }
 
 // migrateKnowledgeV9 adds business knowledge storage atomically. Keep this as

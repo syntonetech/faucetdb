@@ -13,6 +13,7 @@ import { DbLogo } from './DbLogo';
 import { Icon } from './Icon';
 import { Button, Field, Input, Notice, PasswordInput, Segmented, Select, Switch, Textarea, useId } from './ui';
 import { useI18n } from '../i18n/provider';
+import type { TranslationFunction } from '../i18n';
 
 export interface DbForm {
   engine: EngineId;
@@ -158,21 +159,21 @@ export function validateDbForm(f: DbForm, editing: boolean, translate?: (key: st
   const e: FormErrors = {};
   const resourceError = (key: string, fallback: string) => translate?.(`database.${key}`) || fallback;
   const engine = engineById(f.engine);
-  if (!f.name) e.name = 'Give this database an API name.';
-  else if (f.name.length > 48 || !API_NAME_PATTERN.test(f.name) || f.name.toLowerCase() === 'system') e.name = 'Use a non-reserved API name with up to 48 letters, numbers, dashes or underscores.';
+  if (!f.name) e.name = resourceError('requiredApiName', 'Give this database an API name.');
+  else if (f.name.length > 48 || !API_NAME_PATTERN.test(f.name) || f.name.toLowerCase() === 'system') e.name = resourceError('invalidApiName', 'Use a non-reserved API name with up to 48 letters, numbers, dashes or underscores.');
   if (f.mode === 'dsn') {
-    if (!f.dsn.trim() && !editing) e.dsn = 'Paste a connection string.';
+    if (!f.dsn.trim() && !editing) e.dsn = resourceError('requiredConnectionString', 'Paste a connection string.');
   } else if (engine.kind === 'network') {
-    if (!f.host.trim()) e.host = 'Enter the server host name or IP address.';
-    if (f.port && !/^\d+$/.test(f.port)) e.port = 'Ports are numbers.';
-    else if (f.port && (+f.port < 1 || +f.port > 65535)) e.port = 'Use a port between 1 and 65535.';
-    if (f.engine === 'oracle' && !f.database.trim()) e.database = 'Oracle needs a service name.';
+    if (!f.host.trim()) e.host = resourceError('requiredHost', 'Enter the server host name or IP address.');
+    if (f.port && !/^\d+$/.test(f.port)) e.port = resourceError('portMustBeNumber', 'Ports are numbers.');
+    else if (f.port && (+f.port < 1 || +f.port > 65535)) e.port = resourceError('invalidPortRange', 'Use a port between 1 and 65535.');
+    if (f.engine === 'oracle' && !f.database.trim()) e.database = resourceError('requiredOracleServiceName', 'Oracle needs a service name.');
   } else if (engine.kind === 'file') {
-    if (!f.path.trim()) e.path = 'Enter the path to the SQLite file on the Faucet server.';
+    if (!f.path.trim()) e.path = resourceError('requiredSQLitePath', 'Enter the path to the SQLite file on the Faucet server.');
   } else {
-    if (!f.account.trim()) e.account = 'Enter your Snowflake account identifier.';
-    if (!f.username.trim()) e.username = 'Enter the Snowflake user.';
-    if (f.authMethod === 'keypair' && !f.privateKeyPath.trim()) e.privateKeyPath = 'Enter the path to the private key file.';
+    if (!f.account.trim()) e.account = resourceError('requiredSnowflakeAccount', 'Enter your Snowflake account identifier.');
+    if (!f.username.trim()) e.username = resourceError('requiredSnowflakeUser', 'Enter the Snowflake user.');
+    if (f.authMethod === 'keypair' && !f.privateKeyPath.trim()) e.privateKeyPath = resourceError('requiredPrivateKeyPath', 'Enter the path to the private key file.');
   }
   const numeric = (value: string) => /^\d+$/.test(value) ? Number(value) : NaN;
   const maxOpen = numeric(f.pool.maxOpenConns);
@@ -274,7 +275,7 @@ export interface ProbeResult {
 }
 
 /** Try the settings without saving. `existingName` reuses a stored password. */
-export async function probeConnection(f: DbForm, existingName?: string): Promise<ProbeResult> {
+export async function probeConnection(f: DbForm, t: TranslationFunction, existingName?: string): Promise<ProbeResult> {
   const body = dbFormToRequest(f);
   const key = JSON.stringify(body);
   // Only an edit may reuse a saved service's credentials; a new database
@@ -289,10 +290,14 @@ export async function probeConnection(f: DbForm, existingName?: string): Promise
       key,
       tableCount: n,
       latencyMs: res.latency_ms,
-      message: n === 0 ? 'Connected. No tables found yet; check the schema setting if you expected some.' : `Connected. Found ${n} ${n === 1 ? 'table' : 'tables'}.`,
+      message: n === 0
+        ? t('database.probe.connectedNoTables')
+        : n === 1
+          ? t('database.probe.connectedOneTable')
+          : t('database.probe.connectedManyTables', { count: n }),
     };
   } catch (err) {
-    return { ok: false, key, message: errorMessage(err, 'Could not connect') };
+    return { ok: false, key, message: errorMessage(err, t('database.connectFailed')) };
   }
 }
 
@@ -491,7 +496,7 @@ export function ConnectionForm({ form, onChange, errors, editing = false, showAd
                 <Input id={ids.user} value={form.username} onValue={(username) => set({ username })} placeholder={engine.userPlaceholder} autocomplete="off" spellcheck={false} />
               </Field>
               <Field label={t('database.password')} htmlFor={ids.pass} hint={passwordHint}>
-                <PasswordInput id={ids.pass} value={form.password} onValue={(password) => set({ password })} placeholder={editing ? 'Unchanged' : ''} autocomplete="new-password" />
+                <PasswordInput id={ids.pass} value={form.password} onValue={(password) => set({ password })} placeholder={editing ? t('database.unchanged') : ''} autocomplete="new-password" />
               </Field>
             </div>
             {engine.tls && (
@@ -541,7 +546,7 @@ export function ConnectionForm({ form, onChange, errors, editing = false, showAd
               />
               {form.authMethod === 'password' ? (
                 <Field label={t('database.password')} htmlFor={ids.pass} hint={passwordHint}>
-                  <PasswordInput id={ids.pass} value={form.password} onValue={(password) => set({ password })} placeholder={editing ? 'Unchanged' : ''} autocomplete="new-password" />
+                  <PasswordInput id={ids.pass} value={form.password} onValue={(password) => set({ password })} placeholder={editing ? t('database.unchanged') : ''} autocomplete="new-password" />
                 </Field>
               ) : (
                 <Field label={t('database.privateKeyFile')} htmlFor={ids.key} error={errors.privateKeyPath} hint={t('database.privateKeyHelp')}>

@@ -1,4 +1,5 @@
 import { useState, useCallback } from 'preact/hooks';
+import { i18n } from '../i18n';
 
 interface ApiOptions {
   method?: string;
@@ -108,8 +109,8 @@ export async function apiFetchRaw<T = any>(path: string, body: BodyInit, method 
   return response.json();
 }
 
-export function errorMessage(err: unknown, fallback = 'Something went wrong'): string {
-  return err instanceof Error && err.message ? err.message : fallback;
+export function errorMessage(err: unknown, fallback?: string): string {
+  return err instanceof Error && err.message ? err.message : fallback || i18n.t('errors.unknown');
 }
 
 export function useApi<T = any>(path: string, options: ApiOptions = {}) {

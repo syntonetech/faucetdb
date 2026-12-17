@@ -15,7 +15,7 @@ The audience is developers on solo projects and small teams, often running Fauce
 
 ## Visual language: "deep water"
 
-The palette matches the brand on faucetdb.ai: navy surfaces, electric blue, and cyan for anything flowing or live. There are light and dark themes. Dark is the default, and "system" is honored. All colors are CSS variables set in `src/index.css`, and Tailwind utilities map to them. **Never hard-code a hex value in a component.**
+The interface uses navy surfaces, electric blue accents, and cyan for live states. There are light and dark themes. Dark is the default, and "system" is honored. All colors are CSS variables set in `src/index.css`, and Tailwind utilities map to them. **Never hard-code a hex value in a component.**
 
 | Token | Use |
 | --- | --- |

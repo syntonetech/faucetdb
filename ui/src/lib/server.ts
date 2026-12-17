@@ -74,5 +74,5 @@ export function serviceHealth(
   return { status: 'warn', label: 'Not connected' };
 }
 
-export const DOCS_URL = 'https://wiki.faucetdb.ai';
-export const GITHUB_URL = 'https://github.com/faucetdb/faucet';
+export const DOCS_URL = 'https://github.com/syntonetech/faucetdb';
+export const GITHUB_URL = 'https://github.com/syntonetech/faucetdb';

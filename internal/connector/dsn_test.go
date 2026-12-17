@@ -48,7 +48,7 @@ func TestBuildDSN_PostgresDefaultsPort(t *testing.T) {
 
 func TestBuildDSN_MySQLRoundTripsThroughDriver(t *testing.T) {
 	dsn, err := BuildDSN("mysql", model.ConnectionParams{
-		Host: "10.0.0.5", Database: "shop", Username: "root", Password: nastyPassword, SSLMode: "skip-verify",
+		Host: "192.0.2.5", Database: "shop", Username: "root", Password: nastyPassword, SSLMode: "skip-verify",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -57,7 +57,7 @@ func TestBuildDSN_MySQLRoundTripsThroughDriver(t *testing.T) {
 	if err != nil {
 		t.Fatalf("mysql driver rejected %q: %v", dsn, err)
 	}
-	if cfg.Addr != "10.0.0.5:3306" || cfg.DBName != "shop" || cfg.User != "root" ||
+	if cfg.Addr != "192.0.2.5:3306" || cfg.DBName != "shop" || cfg.User != "root" ||
 		cfg.Passwd != nastyPassword || !cfg.ParseTime || cfg.TLSConfig != "skip-verify" {
 		t.Errorf("unexpected parse of %q: %+v", dsn, cfg)
 	}

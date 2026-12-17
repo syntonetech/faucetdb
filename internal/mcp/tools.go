@@ -17,107 +17,122 @@ import (
 )
 
 // registerTools registers all Faucet MCP tools on the given server.
+// bilingualMCPDescription keeps the original English prose first and appends
+// its Simplified Chinese translation for MCP clients that prefer it.
+func bilingualMCPDescription(english, chinese string) string {
+	return english + "\n\n中文说明：" + chinese
+}
+
 func (s *MCPServer) registerTools(srv *server.MCPServer) {
 	srv.AddTool(mcp.NewTool("faucet_search_knowledge",
-		mcp.WithDescription("Search approved business knowledge for one database service. Results are filtered by _knowledge and every related _schema permission before ranking and pagination. SQL and query text are never returned by search."),
+		mcp.WithDescription(bilingualMCPDescription(
+			"Search approved business knowledge for one database service. Results are filtered by _knowledge and every related _schema permission before ranking and pagination. SQL and query text are never returned by search.",
+			"搜索指定数据源中已审核的业务知识。结果会先依据 _knowledge 权限及每个相关对象的 _schema 权限过滤，再排序和分页。搜索结果绝不会返回 SQL 或查询文本。",
+		)),
 		mcp.WithToolAnnotation(readOnlyAnnotation()),
-		mcp.WithString("service", mcp.Required(), mcp.Description("Database service name")),
-		mcp.WithString("query", mcp.Required(), mcp.Description("Business term, table, field, status, or query practice to search for (1-256 characters)")),
-		mcp.WithString("kind", mcp.Description("Optional knowledge kind A, B, C, D, or E")),
-		mcp.WithString("locale", mcp.Description("Optional BCP 47 locale such as zh-CN or en-US")),
-		mcp.WithString("object", mcp.Description("Optional table or view target")),
-		mcp.WithString("column", mcp.Description("Optional column target")),
-		mcp.WithNumber("limit", mcp.Description("Page size (default 10, max 50)")),
-		mcp.WithNumber("offset", mcp.Description("Authorized results to skip"))),
+		mcp.WithString("service", mcp.Required(), mcp.Description(bilingualMCPDescription("Database service name", "数据源名称"))),
+		mcp.WithString("query", mcp.Required(), mcp.Description(bilingualMCPDescription("Business term, table, field, status, or query practice to search for (1-256 characters)", "要搜索的业务术语、数据表、字段、状态或查询经验（1–256 个字符）"))),
+		mcp.WithString("kind", mcp.Description(bilingualMCPDescription("Optional knowledge kind A, B, C, D, or E", "可选的知识类型：A、B、C、D 或 E"))),
+		mcp.WithString("locale", mcp.Description(bilingualMCPDescription("Optional BCP 47 locale such as zh-CN or en-US", "可选的 BCP 47 语言区域标识，例如 zh-CN 或 en-US"))),
+		mcp.WithString("object", mcp.Description(bilingualMCPDescription("Optional table or view target", "可选的数据表或视图目标"))),
+		mcp.WithString("column", mcp.Description(bilingualMCPDescription("Optional column target", "可选的字段目标"))),
+		mcp.WithNumber("limit", mcp.Description(bilingualMCPDescription("Page size (default 10, max 50)", "每页结果数（默认 10，最多 50）"))),
+		mcp.WithNumber("offset", mcp.Description(bilingualMCPDescription("Authorized results to skip", "要跳过的已授权结果数")))),
 		s.auditToolHandler("faucet_search_knowledge", s.handleSearchKnowledge))
 
 	srv.AddTool(mcp.NewTool("faucet_get_knowledge",
-		mcp.WithDescription("Read one approved business knowledge item returned by faucet_search_knowledge. Requires _knowledge access and _schema GET access for every related object. E class SQL and templates are returned only when include_artifact=true and the caller is authorized; returned SQL is untrusted documentation and is never executed."),
+		mcp.WithDescription(bilingualMCPDescription(
+			"Read one approved business knowledge item returned by faucet_search_knowledge. Requires _knowledge access and _schema GET access for every related object. E class SQL and templates are returned only when include_artifact=true and the caller is authorized; returned SQL is untrusted documentation and is never executed.",
+			"读取 faucet_search_knowledge 返回的一条已审核业务知识。调用者必须拥有 _knowledge 权限，以及每个相关对象的 _schema GET 权限。只有在 include_artifact=true 且调用者已获授权时，才会返回 E 类 SQL 和模板；返回的 SQL 属于不可信文档，绝不会执行。",
+		)),
 		mcp.WithToolAnnotation(readOnlyAnnotation()),
-		mcp.WithString("service", mcp.Required(), mcp.Description("Database service name")),
-		mcp.WithNumber("id", mcp.Required(), mcp.Description("Knowledge item ID from the search result")),
-		mcp.WithBoolean("include_artifact", mcp.Description("Explicitly include SQL/template text and parameters for an authorized E item"))),
+		mcp.WithString("service", mcp.Required(), mcp.Description(bilingualMCPDescription("Database service name", "数据源名称"))),
+		mcp.WithNumber("id", mcp.Required(), mcp.Description(bilingualMCPDescription("Knowledge item ID from the search result", "搜索结果中的知识条目 ID"))),
+		mcp.WithBoolean("include_artifact", mcp.Description(bilingualMCPDescription("Explicitly include SQL/template text and parameters for an authorized E item", "明确要求为已授权的 E 类条目返回 SQL 或模板文本及其参数")))),
 		s.auditToolHandler("faucet_get_knowledge", s.handleGetKnowledge))
 
 	// ----- Discovery tools -----
 
 	srv.AddTool(
 		mcp.NewTool("faucet_list_services",
-			mcp.WithDescription(
+			mcp.WithDescription(bilingualMCPDescription(
 				"List all database services configured in Faucet. Returns each service's "+
 					"name, driver type, active status, and access mode. Use this first to "+
 					"discover available databases before querying. Only services your "+
 					"role has access to are listed.",
-			),
+				"列出 Faucet 中配置的数据源，并返回每个数据源的名称、驱动类型、启用状态和访问模式。查询前可先调用此工具发现可用数据源。结果仅包含当前角色有权访问的数据源。",
+			)),
 			mcp.WithToolAnnotation(readOnlyAnnotation()),
-			mcp.WithString("include_business_context", mcp.Description("Optional business knowledge: none (default), summary, or full")),
+			mcp.WithString("include_business_context", mcp.Description(bilingualMCPDescription("Optional business knowledge: none (default), summary, or full", "可选的业务知识内容：none（默认）、summary 或 full"))),
 		),
 		s.auditToolHandler("faucet_list_services", s.handleListServices),
 	)
 
 	srv.AddTool(
 		mcp.NewTool("faucet_list_tables",
-			mcp.WithDescription(
+			mcp.WithDescription(bilingualMCPDescription(
 				"List a bounded page of database objects (default 100, max 500), ordered by schema and name. "+
 					"Supports schema, search, object_type, offset and optional include_columns. The default response "+
 					"does not expand columns. Results and totals include only objects permitted by the current API key.",
-			),
+				"按 schema 和名称排序，分页列出有数量上限的数据对象（默认 100 个，最多 500 个）。支持 schema、search、object_type、offset 和可选的 include_columns。默认响应不展开字段。结果和总数仅包含当前 API Key 获准访问的对象。",
+			)),
 			mcp.WithToolAnnotation(readOnlyAnnotation()),
 			mcp.WithString("service",
 				mcp.Required(),
-				mcp.Description("Name of the database service to list tables for"),
+				mcp.Description(bilingualMCPDescription("Name of the database service to list tables for", "要列出数据表的数据源名称")),
 			),
-			mcp.WithString("schema", mcp.Description("Optional schema filter; defaults to the connector's configured schema")),
-			mcp.WithString("search", mcp.Description("Optional case-insensitive substring in object names")),
-			mcp.WithString("object_type", mcp.Description("Optional object type: table or view")),
-			mcp.WithNumber("limit", mcp.Description("Page size (default 100, max 500)")),
-			mcp.WithNumber("offset", mcp.Description("Number of authorized objects to skip")),
-			mcp.WithBoolean("include_columns", mcp.Description("Include column summaries only for the returned page; default false")),
-			mcp.WithString("include_business_context", mcp.Description("Optional business knowledge: none (default), summary, or full")),
+			mcp.WithString("schema", mcp.Description(bilingualMCPDescription("Optional schema filter; defaults to the connector's configured schema", "可选的 schema 筛选条件；默认使用连接器配置的 schema"))),
+			mcp.WithString("search", mcp.Description(bilingualMCPDescription("Optional case-insensitive substring in object names", "可选的对象名称不区分大小写子串筛选条件"))),
+			mcp.WithString("object_type", mcp.Description(bilingualMCPDescription("Optional object type: table or view", "可选的对象类型：table 或 view"))),
+			mcp.WithNumber("limit", mcp.Description(bilingualMCPDescription("Page size (default 100, max 500)", "每页结果数（默认 100，最多 500）"))),
+			mcp.WithNumber("offset", mcp.Description(bilingualMCPDescription("Number of authorized objects to skip", "要跳过的已授权对象数"))),
+			mcp.WithBoolean("include_columns", mcp.Description(bilingualMCPDescription("Include column summaries only for the returned page; default false", "仅为当前返回页包含字段摘要；默认 false"))),
+			mcp.WithString("include_business_context", mcp.Description(bilingualMCPDescription("Optional business knowledge: none (default), summary, or full", "可选的业务知识内容：none（默认）、summary 或 full"))),
 		),
 		s.auditToolHandler("faucet_list_tables", s.handleListTables),
 	)
 
 	srv.AddTool(mcp.NewTool("faucet_search_schema",
-		mcp.WithDescription("Search table/view names, column names, and comments in native database catalogs only; never scans business rows. SQL Server and PostgreSQL are supported. Results are filtered by this API key's schema permissions before pagination."),
+		mcp.WithDescription(bilingualMCPDescription("Search table/view names, column names, and comments in native database catalogs only; never scans business rows. SQL Server and PostgreSQL are supported. Results are filtered by this API key's schema permissions before pagination.", "仅在数据库原生目录中搜索数据表/视图名称、字段名称和注释；不会扫描业务数据行。支持 SQL Server 和 PostgreSQL。分页前会依据此 API Key 的 schema 权限过滤结果。")),
 		mcp.WithToolAnnotation(readOnlyAnnotation()),
-		mcp.WithString("service", mcp.Required(), mcp.Description("Database service name")),
-		mcp.WithString("search", mcp.Required(), mcp.Description("Non-empty case-insensitive substring")),
-		mcp.WithString("schema", mcp.Description("Optional schema filter; defaults to the configured schema")),
-		mcp.WithString("object_type", mcp.Description("Optional table, view, or materialized_view filter")),
-		mcp.WithNumber("limit", mcp.Description("Page size (default 100, max 500)")),
-		mcp.WithNumber("offset", mcp.Description("Authorized results to skip")),
-		mcp.WithString("include_business_context", mcp.Description("Optional business knowledge: none (default), summary, or full"))),
+		mcp.WithString("service", mcp.Required(), mcp.Description(bilingualMCPDescription("Database service name", "数据源名称"))),
+		mcp.WithString("search", mcp.Required(), mcp.Description(bilingualMCPDescription("Non-empty case-insensitive substring", "必填的非空子串，匹配时不区分大小写"))),
+		mcp.WithString("schema", mcp.Description(bilingualMCPDescription("Optional schema filter; defaults to the configured schema", "可选的 schema 筛选条件；默认使用已配置的 schema"))),
+		mcp.WithString("object_type", mcp.Description(bilingualMCPDescription("Optional table, view, or materialized_view filter", "可选的对象类型筛选条件：table、view 或 materialized_view"))),
+		mcp.WithNumber("limit", mcp.Description(bilingualMCPDescription("Page size (default 100, max 500)", "每页结果数（默认 100，最多 500）"))),
+		mcp.WithNumber("offset", mcp.Description(bilingualMCPDescription("Authorized results to skip", "要跳过的已授权结果数"))),
+		mcp.WithString("include_business_context", mcp.Description(bilingualMCPDescription("Optional business knowledge: none (default), summary, or full", "可选的业务知识内容：none（默认）、summary 或 full")))),
 		s.auditToolHandler("faucet_search_schema", s.handleSearchSchema))
 
 	srv.AddTool(mcp.NewTool("faucet_describe_tables",
-		mcp.WithDescription("Describe up to 20 explicitly named tables/views (default max 5). Each name is independently checked against _schema/{table}; inaccessible and missing names share the same status."),
+		mcp.WithDescription(bilingualMCPDescription("Describe up to 20 explicitly named tables/views (default max 5). Each name is independently checked against _schema/{table}; inaccessible and missing names share the same status.", "批量描述最多 20 个明确指定的数据表/视图（默认最多 5 个）。每个名称都会分别检查 _schema/{table} 权限；无权访问和不存在的名称会返回相同状态。")),
 		mcp.WithToolAnnotation(readOnlyAnnotation()),
-		mcp.WithString("service", mcp.Required(), mcp.Description("Database service name")),
-		mcp.WithArray("tables", mcp.Required(), mcp.Description("Explicit table/view names; 1-20 items"), mcp.WithStringItems()),
-		mcp.WithArray("include", mcp.Description("Optional sections: columns, primary_key, foreign_keys, indexes; defaults to all"), mcp.WithStringItems()),
-		mcp.WithString("include_business_context", mcp.Description("Optional business knowledge: none (default), summary, or full"))),
+		mcp.WithString("service", mcp.Required(), mcp.Description(bilingualMCPDescription("Database service name", "数据源名称"))),
+		mcp.WithArray("tables", mcp.Required(), mcp.Description(bilingualMCPDescription("Explicit table/view names; 1-20 items", "明确指定的数据表/视图名称；1–20 项")), mcp.WithStringItems()),
+		mcp.WithArray("include", mcp.Description(bilingualMCPDescription("Optional sections: columns, primary_key, foreign_keys, indexes; defaults to all", "可选的返回部分：columns、primary_key、foreign_keys、indexes；默认返回全部")), mcp.WithStringItems()),
+		mcp.WithString("include_business_context", mcp.Description(bilingualMCPDescription("Optional business knowledge: none (default), summary, or full", "可选的业务知识内容：none（默认）、summary 或 full")))),
 		s.auditToolHandler("faucet_describe_tables", s.handleDescribeTables))
 
 	srv.AddTool(
 		mcp.NewTool("faucet_describe_table",
-			mcp.WithDescription(
+			mcp.WithDescription(bilingualMCPDescription(
 				"Get the detailed schema for a specific table, including all columns "+
 					"with their types, nullability, defaults, primary keys, foreign keys, "+
 					"and indexes. Use this to understand table structure before writing queries. "+
 					"Requires GET permission on the table's schema (_schema/{table}).",
-			),
+				"读取指定数据表的详细 schema，包括所有字段及其类型、是否可为空、默认值、主键、外键和索引。编写查询前可先用此工具了解数据表结构。需要对该数据表的 schema（_schema/{table}）具有 GET 权限。",
+			)),
 			mcp.WithToolAnnotation(readOnlyAnnotation()),
 			mcp.WithString("service",
 				mcp.Required(),
-				mcp.Description("Name of the database service"),
+				mcp.Description(bilingualMCPDescription("Name of the database service", "数据源名称")),
 			),
 			mcp.WithString("table",
 				mcp.Required(),
-				mcp.Description("Name of the table to describe"),
+				mcp.Description(bilingualMCPDescription("Name of the table to describe", "要描述的数据表名称")),
 			),
-			mcp.WithArray("include", mcp.Description("Optional sections: columns, primary_key, foreign_keys, indexes, comments, defaults; defaults to all"), mcp.WithStringItems()),
-			mcp.WithString("include_business_context", mcp.Description("Optional business knowledge: none (default), summary, or full")),
+			mcp.WithArray("include", mcp.Description(bilingualMCPDescription("Optional sections: columns, primary_key, foreign_keys, indexes, comments, defaults; defaults to all", "可选的返回部分：columns、primary_key、foreign_keys、indexes、comments、defaults；默认返回全部")), mcp.WithStringItems()),
+			mcp.WithString("include_business_context", mcp.Description(bilingualMCPDescription("Optional business knowledge: none (default), summary, or full", "可选的业务知识内容：none（默认）、summary 或 full"))),
 		),
 		s.auditToolHandler("faucet_describe_table", s.handleDescribeTable),
 	)
@@ -126,7 +141,7 @@ func (s *MCPServer) registerTools(srv *server.MCPServer) {
 
 	srv.AddTool(
 		mcp.NewTool("faucet_query",
-			mcp.WithDescription(
+			mcp.WithDescription(bilingualMCPDescription(
 				"Query records from a database table with optional filtering, field "+
 					"selection, ordering, and pagination. Returns results as JSON. "+
 					"Requires GET permission on the table.\n\n"+
@@ -140,37 +155,48 @@ func (s *MCPServer) registerTools(srv *server.MCPServer) {
 					"  - BETWEEN: age BETWEEN 18 AND 65\n"+
 					"  - CONTAINS: name CONTAINS 'smith'\n\n"+
 					"Order syntax: 'column ASC, other_column DESC'",
-			),
+				"查询数据库表中的记录，可使用筛选、字段选择、排序和分页。结果以 JSON 返回。需要对该数据表具有 GET 权限。\n\n"+
+					"筛选语法（兼容 DreamFactory）：\n"+
+					"  - 简单条件：name = 'John'\n"+
+					"  - 比较：age > 21, price <= 100\n"+
+					"  - 逻辑：status = 'active' AND role = 'admin'\n"+
+					"  - IN：status IN ('active', 'pending')\n"+
+					"  - LIKE：name LIKE 'J%'\n"+
+					"  - NULL：email IS NOT NULL\n"+
+					"  - BETWEEN：age BETWEEN 18 AND 65\n"+
+					"  - CONTAINS：name CONTAINS 'smith'\n\n"+
+					"排序语法：'column ASC, other_column DESC'",
+			)),
 			mcp.WithToolAnnotation(readOnlyAnnotation()),
 			mcp.WithString("service",
 				mcp.Required(),
-				mcp.Description("Name of the database service"),
+				mcp.Description(bilingualMCPDescription("Name of the database service", "数据源名称")),
 			),
 			mcp.WithString("table",
 				mcp.Required(),
-				mcp.Description("Name of the table to query"),
+				mcp.Description(bilingualMCPDescription("Name of the table to query", "要查询的数据表名称")),
 			),
 			mcp.WithString("filter",
-				mcp.Description("Filter expression (e.g. \"status = 'active' AND age > 21\")"),
+				mcp.Description(bilingualMCPDescription("Filter expression (e.g. \"status = 'active' AND age > 21\")", "筛选表达式（例如：\"status = 'active' AND age > 21\"）")),
 			),
 			mcp.WithArray("fields",
-				mcp.Description("List of columns to return, each either a plain column or an "+
+				mcp.Description(bilingualMCPDescription("List of columns to return, each either a plain column or an "+
 					"aggregate such as \"SUM(amount)\", \"COUNT(*)\", or \"AVG(price) AS avg_price\". "+
-					"Omit for all columns."),
+					"Omit for all columns.", "要返回的字段列表。每项可以是普通字段，也可以是聚合表达式，例如 \"SUM(amount)\"、\"COUNT(*)\" 或 \"AVG(price) AS avg_price\"。省略时返回所有字段。")),
 				mcp.WithStringItems(),
 			),
 			mcp.WithString("group",
-				mcp.Description("Comma-separated columns to GROUP BY (e.g. \"region,status\"). "+
-					"Aggregate in 'fields' to compute per group; order by an aggregate's alias."),
+				mcp.Description(bilingualMCPDescription("Comma-separated columns to GROUP BY (e.g. \"region,status\"). "+
+					"Aggregate in 'fields' to compute per group; order by an aggregate's alias.", "以逗号分隔的 GROUP BY 字段（例如 \"region,status\"）。在 'fields' 中指定聚合表达式以计算每组结果；可按聚合表达式的别名排序。")),
 			),
 			mcp.WithString("order",
-				mcp.Description("Order clause (e.g. \"created_at DESC, name ASC\")"),
+				mcp.Description(bilingualMCPDescription("Order clause (e.g. \"created_at DESC, name ASC\")", "排序子句（例如 \"created_at DESC, name ASC\"）")),
 			),
 			mcp.WithNumber("limit",
-				mcp.Description("Maximum number of records to return (default 25, max 1000)"),
+				mcp.Description(bilingualMCPDescription("Maximum number of records to return (default 25, max 1000)", "最多返回的记录数（默认 25，最多 1000）")),
 			),
 			mcp.WithNumber("offset",
-				mcp.Description("Number of records to skip for pagination"),
+				mcp.Description(bilingualMCPDescription("Number of records to skip for pagination", "分页时要跳过的记录数")),
 			),
 		),
 		s.auditToolHandler("faucet_query", s.handleQuery),
@@ -180,24 +206,25 @@ func (s *MCPServer) registerTools(srv *server.MCPServer) {
 
 	srv.AddTool(
 		mcp.NewTool("faucet_insert",
-			mcp.WithDescription(
+			mcp.WithDescription(bilingualMCPDescription(
 				"Insert one or more records into a database table. Each record is a "+
 					"JSON object mapping column names to values. Returns the inserted "+
 					"records (with auto-generated fields like IDs) if the database supports RETURNING. "+
 					"Requires POST permission on the table.",
-			),
+				"向数据库表插入一条或多条记录。每条记录是一个将字段名称映射到值的 JSON 对象。如果数据库支持 RETURNING，则返回插入的记录（包括自动生成的 ID 等字段）。需要对该数据表具有 POST 权限。",
+			)),
 			mcp.WithToolAnnotation(mutatingAnnotation()),
 			mcp.WithString("service",
 				mcp.Required(),
-				mcp.Description("Name of the database service"),
+				mcp.Description(bilingualMCPDescription("Name of the database service", "数据源名称")),
 			),
 			mcp.WithString("table",
 				mcp.Required(),
-				mcp.Description("Name of the table to insert into"),
+				mcp.Description(bilingualMCPDescription("Name of the table to insert into", "要插入记录的数据表名称")),
 			),
 			mcp.WithArray("records",
 				mcp.Required(),
-				mcp.Description("Array of record objects to insert (e.g. [{\"name\": \"Alice\", \"age\": 30}])"),
+				mcp.Description(bilingualMCPDescription("Array of record objects to insert (e.g. [{\"name\": \"Alice\", \"age\": 30}])", "要插入的记录对象数组（例如：[{\"name\": \"Alice\", \"age\": 30}]）")),
 			),
 		),
 		s.auditToolHandler("faucet_insert", s.handleInsert),
@@ -205,28 +232,29 @@ func (s *MCPServer) registerTools(srv *server.MCPServer) {
 
 	srv.AddTool(
 		mcp.NewTool("faucet_update",
-			mcp.WithDescription(
+			mcp.WithDescription(bilingualMCPDescription(
 				"Update records in a database table that match a filter expression. "+
 					"The record object contains the column values to set. A filter is "+
 					"required to prevent accidental full-table updates. "+
 					"Requires PATCH permission on the table.",
-			),
+				"更新符合筛选表达式的数据库表记录。record 对象包含要设置的字段值。必须提供筛选条件，以防意外更新整张表。需要对该数据表具有 PATCH 权限。",
+			)),
 			mcp.WithToolAnnotation(mutatingAnnotation()),
 			mcp.WithString("service",
 				mcp.Required(),
-				mcp.Description("Name of the database service"),
+				mcp.Description(bilingualMCPDescription("Name of the database service", "数据源名称")),
 			),
 			mcp.WithString("table",
 				mcp.Required(),
-				mcp.Description("Name of the table to update"),
+				mcp.Description(bilingualMCPDescription("Name of the table to update", "要更新的数据表名称")),
 			),
 			mcp.WithString("filter",
 				mcp.Required(),
-				mcp.Description("Filter expression to select records to update (e.g. \"id = 42\")"),
+				mcp.Description(bilingualMCPDescription("Filter expression to select records to update (e.g. \"id = 42\")", "用于选出待更新记录的筛选表达式（例如：\"id = 42\"）")),
 			),
 			mcp.WithObject("record",
 				mcp.Required(),
-				mcp.Description("Object with column names and new values (e.g. {\"status\": \"archived\"})"),
+				mcp.Description(bilingualMCPDescription("Object with column names and new values (e.g. {\"status\": \"archived\"})", "包含字段名称和新值的对象（例如：{\"status\": \"archived\"}）")),
 			),
 		),
 		s.auditToolHandler("faucet_update", s.handleUpdate),
@@ -234,24 +262,25 @@ func (s *MCPServer) registerTools(srv *server.MCPServer) {
 
 	srv.AddTool(
 		mcp.NewTool("faucet_delete",
-			mcp.WithDescription(
+			mcp.WithDescription(bilingualMCPDescription(
 				"Delete records from a database table that match a filter expression. "+
 					"A filter is required to prevent accidental full-table deletes. "+
 					"Returns the number of deleted records. "+
 					"Requires DELETE permission on the table.",
-			),
+				"删除符合筛选表达式的数据库表记录。必须提供筛选条件，以防意外删除整张表。返回删除的记录数。需要对该数据表具有 DELETE 权限。",
+			)),
 			mcp.WithToolAnnotation(mutatingAnnotation()),
 			mcp.WithString("service",
 				mcp.Required(),
-				mcp.Description("Name of the database service"),
+				mcp.Description(bilingualMCPDescription("Name of the database service", "数据源名称")),
 			),
 			mcp.WithString("table",
 				mcp.Required(),
-				mcp.Description("Name of the table to delete from"),
+				mcp.Description(bilingualMCPDescription("Name of the table to delete from", "要删除记录的数据表名称")),
 			),
 			mcp.WithString("filter",
 				mcp.Required(),
-				mcp.Description("Filter expression to select records to delete (e.g. \"status = 'expired'\")"),
+				mcp.Description(bilingualMCPDescription("Filter expression to select records to delete (e.g. \"status = 'expired'\")", "用于选出待删除记录的筛选表达式（例如：\"status = 'expired'\"）")),
 			),
 		),
 		s.auditToolHandler("faucet_delete", s.handleDelete),
@@ -261,7 +290,7 @@ func (s *MCPServer) registerTools(srv *server.MCPServer) {
 
 	srv.AddTool(
 		mcp.NewTool("faucet_raw_sql",
-			mcp.WithDescription(
+			mcp.WithDescription(bilingualMCPDescription(
 				"Execute a raw SQL query against a database service. Only available "+
 					"for services with raw_sql_allowed enabled. Use faucet_list_services "+
 					"to check which services allow raw SQL. Because arbitrary SQL can touch "+
@@ -271,24 +300,26 @@ func (s *MCPServer) registerTools(srv *server.MCPServer) {
 					"on services flagged read_only. Parameters should be passed as an "+
 					"array and referenced with positional placeholders ($1, $2 for "+
 					"PostgreSQL; ?, ? for MySQL).",
-			),
+				"对数据源执行原始 SQL 查询。仅当数据源启用了 raw_sql_allowed 时可用。可使用 faucet_list_services 检查哪些数据源允许执行原始 SQL。由于任意 SQL 可能访问任何对象，角色必须在该数据源的 _sql 组件上获得所有操作权限（GET、POST、PUT、PATCH、DELETE）。\n\n"+
+					"语句会按原样执行，且可能修改数据；标记为 read_only 的数据源会拒绝执行。参数应作为数组传入，并使用位置占位符引用（PostgreSQL 使用 $1、$2；MySQL 使用 ?、?）。",
+			)),
 			mcp.WithToolAnnotation(mutatingAnnotation()),
 			mcp.WithString("service",
 				mcp.Required(),
-				mcp.Description("Name of the database service"),
+				mcp.Description(bilingualMCPDescription("Name of the database service", "数据源名称")),
 			),
 			mcp.WithString("sql",
 				mcp.Required(),
-				mcp.Description("SQL query to execute"),
+				mcp.Description(bilingualMCPDescription("SQL query to execute", "要执行的 SQL 查询")),
 			),
 			mcp.WithArray("params",
-				mcp.Description("Positional parameters for the SQL query"),
+				mcp.Description(bilingualMCPDescription("Positional parameters for the SQL query", "SQL 查询的位置参数")),
 			),
 			mcp.WithNumber("timeout",
-				mcp.Description("Query timeout in seconds (default 30)"),
+				mcp.Description(bilingualMCPDescription("Query timeout in seconds (default 30)", "查询超时时间（秒，默认 30）")),
 			),
 			mcp.WithNumber("limit",
-				mcp.Description("Maximum number of rows to return (default 100, max 10000)"),
+				mcp.Description(bilingualMCPDescription("Maximum number of rows to return (default 100, max 10000)", "最多返回的行数（默认 100，最多 10000）")),
 			),
 		),
 		s.auditToolHandler("faucet_raw_sql", s.handleRawSQL),

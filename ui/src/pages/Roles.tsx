@@ -19,7 +19,7 @@ import {
   Switch,
   useId,
 } from '../components/ui';
-import { apiFetch, errorMessage } from '../hooks/useApi';
+import { ApiError, apiFetch, errorMessage } from '../hooks/useApi';
 import { useI18n } from '../i18n/provider';
 import type { TranslationFunction } from '../i18n';
 import { buildTemplateAccess } from '../lib/role-templates';
@@ -323,62 +323,53 @@ export function Roles() {
   }
 
   async function deactivate(role: Role) {
-    await apiFetch(`/api/v1/system/role/${role.id}`, { method: 'PUT', body: { is_active: false } });
-    toast(t('roles.deactivated', { name: role.name }));
-    load();
-  }
-
-  // Keys (revoked ones too) stay on record and keep a reference to their
-  // role (api_keys.role_id REFERENCES roles(id)), so the config store
-  // refuses to delete a role that has ever had a key. Offer the
-  // equivalent instead: deactivating refuses every key with the role.
-  async function offerDeactivate(role: Role) {
-    if (!role.is_active) {
-      toast(t('roles.deactivatedHasKeys', { name: role.name }), 'bad');
-      return;
-    }
-    const off = await confirm({
-      title: t('roles.roleHasKeys', { name: role.name }),
-      body: (
-        <>
-          {t('roles.deactivateInsteadHelp')}
-        </>
-      ),
-      confirmLabel: t('roles.deactivate'),
+    const ok = await confirm({
+      title: t('roles.deactivateConfirmTitle', { name: role.name }),
+      body: t('roles.deactivateConfirmBody'),
+      confirmLabel: t('roles.deactivateRole'),
       danger: true,
     });
-    if (!off) return;
+    if (!ok) return;
     try {
-      await deactivate(role);
+      await apiFetch(`/api/v1/system/role/${role.id}`, { method: 'PUT', body: { is_active: false } });
+      toast(t('roles.deactivated', { name: role.name }));
+      load();
     } catch (err) {
       toast(errorMessage(err, t('roles.deactivateFailed')), 'bad');
     }
   }
 
   async function remove(role: Role) {
-    if ((keyCounts.get(role.id)?.total || 0) > 0) {
-      await offerDeactivate(role);
+    const totalKeys = keyCounts.get(role.id)?.total || 0;
+    if (role.is_active) {
+      await deactivate(role);
+      return;
+    }
+    if (totalKeys > 0) {
+      await confirm({
+        title: t('roles.keysMustBeRemovedTitle', { name: role.name }),
+        body: t('roles.keysMustBeRemovedBody', { count: totalKeys }),
+        confirmLabel: t('common.done'),
+      });
       return;
     }
     const ok = await confirm({
-      title: t('roles.deleteConfirmTitle', { name: role.name }),
-      body: t('roles.deleteConfirm'),
-      confirmLabel: t('roles.deleteRole'),
+      title: t('roles.permanentDeleteConfirmTitle', { name: role.name }),
+      body: t('roles.permanentDeleteConfirmBody'),
+      confirmLabel: t('roles.permanentDeleteAction'),
       danger: true,
     });
     if (!ok) return;
     try {
       await apiFetch(`/api/v1/system/role/${role.id}`, { method: 'DELETE' });
-      toast(t('roles.deleted', { name: role.name }));
+      toast(t('roles.permanentlyDeleted', { name: role.name }));
       load();
     } catch (err) {
-      const msg = errorMessage(err);
-      // The key list may be stale or may have failed to load.
-      if (/foreign key/i.test(msg)) {
-        await offerDeactivate(role);
-        return;
+      if (err instanceof ApiError && err.status === 409) {
+        toast(t('roles.permanentDeleteConflict'), 'bad');
+      } else {
+        toast(errorMessage(err, t('roles.permanentDeleteFailed')), 'bad');
       }
-      toast(msg || t('roles.deleteFailed'), 'bad');
     }
   }
 
@@ -489,7 +480,11 @@ export function Roles() {
                     <Button size="sm" variant="ghost" icon="pencil" onClick={() => setEditor({ open: true, role })}>
                       {t('common.edit')}
                     </Button>
-                    <IconButton icon="trash" label={t('roles.deleteConfirmTitle', { name: role.name })} onClick={() => remove(role)} class="hover:!text-bad" />
+                    {role.is_active ? (
+                      <Button size="sm" variant="ghost" onClick={() => deactivate(role)}>{t('roles.deactivateRole')}</Button>
+                    ) : (
+                      <IconButton icon="trash" label={t('roles.permanentDeleteConfirmTitle', { name: role.name })} onClick={() => remove(role)} class="hover:!text-bad" />
+                    )}
                   </div>
                 </div>
               </div>

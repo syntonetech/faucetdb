@@ -42,7 +42,7 @@ export function FlowLine({ engine, source, apiName, state }: { engine: string; s
           <DbLogo engine={engine} size={30} />
           <div class="min-w-0">
             <p class="text-xs text-fg-muted">{t('database.database')}</p>
-            <p class="text-sm font-mono text-fg truncate" title={source}>{source || 'not set'}</p>
+            <p class="text-sm font-mono text-fg truncate" title={source}>{source || t('database.sourceNotSet')}</p>
           </div>
         </div>
         <Pipe state={state} />

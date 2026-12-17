@@ -48,6 +48,13 @@ for (const file of files(sourceDir)) {
       const callee = node.expression;
       if ((ts.isIdentifier(callee) && ['t', 'translate'].includes(callee.text)) || (ts.isPropertyAccessExpression(callee) && callee.name.text === 't')) used.add(node.arguments[0].text);
     }
+    // Dynamic maps are used for MCP docs and HTTP status labels. Their keys
+    // cannot be found by scanning only literal t('...') calls.
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && ['localizedToolDescriptions', 'localizedResourceDescriptions', 'STATUS_TEXT_KEY'].includes(node.name.text) && node.initializer && ts.isObjectLiteralExpression(node.initializer)) {
+      for (const property of node.initializer.properties) {
+        if (ts.isPropertyAssignment(property) && ts.isStringLiteral(property.initializer)) used.add(property.initializer.text);
+      }
+    }
     ts.forEachChild(node, visit);
   };
   visit(tree);

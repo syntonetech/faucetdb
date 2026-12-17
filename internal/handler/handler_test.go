@@ -16,6 +16,7 @@ import (
 	"github.com/faucetdb/faucet/internal/connector"
 	"github.com/faucetdb/faucet/internal/connector/sqlite"
 	"github.com/faucetdb/faucet/internal/model"
+	"github.com/faucetdb/faucet/internal/rbac"
 	"github.com/faucetdb/faucet/internal/service"
 )
 
@@ -81,6 +82,7 @@ func newTestEnv(t *testing.T) *testEnv {
 		r.Post("/api-key", sysHandler.CreateAPIKey)
 		r.Put("/api-key/{keyId}", sysHandler.UpdateAPIKey)
 		r.Delete("/api-key/{keyId}", sysHandler.RevokeAPIKey)
+		r.Delete("/api-key/{keyId}/permanent", sysHandler.PermanentlyDeleteAPIKey)
 
 		r.Get("/mcp", sysHandler.MCPInfo)
 	})
@@ -134,6 +136,22 @@ func (e *testEnv) do(t *testing.T, method, path string, body io.Reader) *httptes
 	rr := httptest.NewRecorder()
 	e.router.ServeHTTP(rr, req)
 	return rr
+}
+
+func (e *testEnv) doAsPrincipal(t *testing.T, method, path string, body io.Reader, principal *rbac.Principal) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, path, body)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req = req.WithContext(rbac.WithPrincipal(req.Context(), principal))
+	rr := httptest.NewRecorder()
+	e.router.ServeHTTP(rr, req)
+	return rr
+}
+
+func (e *testEnv) doAsAdmin(t *testing.T, method, path string, body io.Reader, adminID int64) *httptest.ResponseRecorder {
+	return e.doAsPrincipal(t, method, path, body, &rbac.Principal{Type: rbac.PrincipalAdmin, AdminID: adminID, IsAdmin: true})
 }
 
 func toJSON(t *testing.T, v interface{}) *bytes.Buffer {

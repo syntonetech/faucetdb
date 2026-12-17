@@ -130,21 +130,21 @@ func TestMCPHostAllowlistSupportsReverseProxyAndKeepsDefaultProtection(t *testin
 	env := newTestEnv(t)
 	key := createRoleWithKey(t, env, "mcp-proxy-host", "faucet_mcp_proxy_host_key_000001", []model.RoleAccess{{ServiceName: "*", Component: "*", VerbMask: model.VerbGet}})
 
-	env.server.cfg.MCPAllowedHosts = []string{"faucet.di.syntone.cc"}
+	env.server.cfg.MCPAllowedHosts = []string{"faucet.example.com"}
 	env.server.setupRouter()
-	allowed := serveMCPInitializeWithHost(env, key, "FAUCET.DI.SYNTONE.CC:43127", "faucet.di.syntone.cc", nil)
+	allowed := serveMCPInitializeWithHost(env, key, "FAUCET.EXAMPLE.COM:43127", "faucet.example.com", nil)
 	if allowed.Code != http.StatusOK {
 		t.Fatalf("configured proxy Host initialize status=%d body=%s", allowed.Code, allowed.Body.String())
 	}
 
-	wrongHost := serveMCPInitializeWithHost(env, key, "attacker.invalid", "faucet.di.syntone.cc", nil)
+	wrongHost := serveMCPInitializeWithHost(env, key, "attacker.invalid", "faucet.example.com", nil)
 	if wrongHost.Code != http.StatusForbidden || !strings.Contains(wrongHost.Body.String(), "invalid Host header") {
 		t.Fatalf("unlisted Host was not rejected by SDK: status=%d body=%s", wrongHost.Code, wrongHost.Body.String())
 	}
 
 	env.server.cfg.MCPAllowedHosts = nil
 	env.server.setupRouter()
-	defaultProtection := serveMCPInitializeWithHost(env, key, "faucet.di.syntone.cc", "faucet.di.syntone.cc", nil)
+	defaultProtection := serveMCPInitializeWithHost(env, key, "faucet.example.com", "faucet.example.com", nil)
 	if defaultProtection.Code != http.StatusForbidden || !strings.Contains(defaultProtection.Body.String(), "invalid Host header") {
 		t.Fatalf("empty Host allowlist did not retain SDK loopback protection: status=%d body=%s", defaultProtection.Code, defaultProtection.Body.String())
 	}
@@ -153,16 +153,16 @@ func TestMCPHostAllowlistSupportsReverseProxyAndKeepsDefaultProtection(t *testin
 func TestMCPHostAndOriginPoliciesRemainIndependent(t *testing.T) {
 	env := newTestEnv(t)
 	key := createRoleWithKey(t, env, "mcp-host-origin", "faucet_mcp_host_origin_key_00001", []model.RoleAccess{{ServiceName: "*", Component: "*", VerbMask: model.VerbGet}})
-	env.server.cfg.MCPAllowedHosts = []string{"faucet.di.syntone.cc:443"}
+	env.server.cfg.MCPAllowedHosts = []string{"faucet.example.com:443"}
 	env.server.cfg.MCPAllowedOrigins = []string{"https://client.example"}
 	env.server.setupRouter()
 
-	allowed := serveMCPInitializeWithHost(env, key, "faucet.di.syntone.cc", "faucet.di.syntone.cc", nil)
+	allowed := serveMCPInitializeWithHost(env, key, "faucet.example.com", "faucet.example.com", nil)
 	if allowed.Code != http.StatusOK {
 		t.Fatalf("Host without port did not match SDK's :443 rule: status=%d body=%s", allowed.Code, allowed.Body.String())
 	}
 
-	allowedOrigin := serveMCPInitializeWithHost(env, key, "faucet.di.syntone.cc", "faucet.di.syntone.cc", []string{"https://client.example"})
+	allowedOrigin := serveMCPInitializeWithHost(env, key, "faucet.example.com", "faucet.example.com", []string{"https://client.example"})
 	if allowedOrigin.Code != http.StatusOK {
 		t.Fatalf("exact Origin was rejected: status=%d body=%s", allowedOrigin.Code, allowedOrigin.Body.String())
 	}
@@ -176,19 +176,19 @@ func TestMCPHostAndOriginPoliciesRemainIndependent(t *testing.T) {
 		{name: "multiple", origins: []string{"https://client.example", "https://other.example"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			response := serveMCPInitializeWithHost(env, key, "faucet.di.syntone.cc", "", tc.origins)
+			response := serveMCPInitializeWithHost(env, key, "faucet.example.com", "", tc.origins)
 			if response.Code != http.StatusForbidden || !strings.Contains(response.Body.String(), "origin not allowed") {
 				t.Fatalf("Origin policy did not reject request: status=%d body=%s", response.Code, response.Body.String())
 			}
 		})
 	}
 
-	wrongHost := serveMCPInitializeWithHost(env, key, "attacker.invalid", "faucet.di.syntone.cc", []string{"https://client.example"})
+	wrongHost := serveMCPInitializeWithHost(env, key, "attacker.invalid", "faucet.example.com", []string{"https://client.example"})
 	if wrongHost.Code != http.StatusForbidden || !strings.Contains(wrongHost.Body.String(), "invalid Host header") {
 		t.Fatalf("allowed Origin bypassed Host policy: status=%d body=%s", wrongHost.Code, wrongHost.Body.String())
 	}
 
-	wrongPort := serveMCPInitializeWithHost(env, key, "faucet.di.syntone.cc:43127", "", nil)
+	wrongPort := serveMCPInitializeWithHost(env, key, "faucet.example.com:43127", "", nil)
 	if wrongPort.Code != http.StatusForbidden || !strings.Contains(wrongPort.Body.String(), "invalid Host header") {
 		t.Fatalf("port-specific Host allowlist accepted another port: status=%d body=%s", wrongPort.Code, wrongPort.Body.String())
 	}

@@ -394,11 +394,17 @@ function pythonCode(r: BuiltRequest): string {
 
 /* ------------------------------------------------------- Response helpers */
 
-const STATUS_TEXT: Record<number, string> = {
-  200: 'OK', 201: 'Created', 204: 'No Content', 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden',
-  404: 'Not Found', 405: 'Method Not Allowed', 409: 'Conflict', 413: 'Payload Too Large', 422: 'Unprocessable Entity',
-  429: 'Too Many Requests', 500: 'Internal Server Error', 502: 'Bad Gateway', 503: 'Service Unavailable',
+const STATUS_TEXT_KEY: Record<number, string> = {
+  200: 'apiExplorer.httpStatus.200', 201: 'apiExplorer.httpStatus.201', 204: 'apiExplorer.httpStatus.204',
+  400: 'apiExplorer.httpStatus.400', 401: 'apiExplorer.httpStatus.401', 403: 'apiExplorer.httpStatus.403',
+  404: 'apiExplorer.httpStatus.404', 405: 'apiExplorer.httpStatus.405', 409: 'apiExplorer.httpStatus.409',
+  413: 'apiExplorer.httpStatus.413', 422: 'apiExplorer.httpStatus.422', 429: 'apiExplorer.httpStatus.429',
+  500: 'apiExplorer.httpStatus.500', 502: 'apiExplorer.httpStatus.502', 503: 'apiExplorer.httpStatus.503',
 };
+
+function localizedStatusText(status: number, t: TranslationFunction): string {
+  return t(STATUS_TEXT_KEY[status] || 'apiExplorer.httpStatus.other');
+}
 
 function statusTone(status: number): 'ok' | 'brand' | 'warn' | 'bad' {
   if (status >= 200 && status < 300) return 'ok';
@@ -670,7 +676,7 @@ export function ApiExplorer() {
   function clearHistory() {
     setHistory([]);
     saveHistory([]);
-    toast('History cleared');
+    toast(t('apiExplorer.historyCleared'));
   }
 
   /* ---- Send */
@@ -679,23 +685,23 @@ export function ApiExplorer() {
     if (sending) return;
     const raw = url.trim();
     if (!raw) {
-      setUrlError('Enter a path, for example /api/v1/system/service.');
+      setUrlError(t('apiExplorer.emptyPath'));
       return;
     }
     let resolved: URL;
     try {
       resolved = new URL(raw, serverOrigin());
     } catch {
-      setUrlError('This is not a valid URL. Start the path with /api/v1/.');
+      setUrlError(t('apiExplorer.invalidUrl'));
       return;
     }
     if (resolved.origin !== serverOrigin()) {
-      setUrlError('The explorer only sends requests to this Faucet server. Copy the curl command to call another host.');
+      setUrlError(t('apiExplorer.sameOriginOnly'));
       return;
     }
     setUrlError(null);
     if (auth === 'key' && !apiKey.trim()) {
-      setKeyError('Paste an API key, or switch to your admin session.');
+      setKeyError(t('apiExplorer.missingApiKey'));
       document.getElementById(ids.key)?.focus();
       return;
     }
@@ -704,7 +710,11 @@ export function ApiExplorer() {
       return;
     }
     if (method === 'DELETE') {
-      const scope = () => (param('filter') ? 'every row that matches the filter' : param('ids') ? `the rows with ids ${param('ids')}` : 'the matching rows');
+      const scope = () => (param('filter')
+        ? t('apiExplorer.deleteScopeFilter')
+        : param('ids')
+          ? t('apiExplorer.deleteScopeIds', { ids: param('ids') })
+          : t('apiExplorer.deleteScopeMatching'));
       const ok = await confirm({ ...deletePrompt(resolved.pathname, scope, t), danger: true });
       if (!ok) return;
     }
@@ -759,7 +769,7 @@ export function ApiExplorer() {
         url: raw,
         ms,
         status: res.status,
-        statusText: res.statusText || STATUS_TEXT[res.status] || '',
+        statusText: localizedStatusText(res.status, t),
         size: new TextEncoder().encode(text).length,
         headers: resHeaders,
         json,
@@ -787,14 +797,14 @@ export function ApiExplorer() {
   const tableState = target.service ? tables[target.service] : undefined;
   const tableNames = tableState?.names || [];
   const tableOptions = [
-    { value: '', label: tableState && tableState.names === null ? 'Loading tables' : 'All tables (list names)' },
+    { value: '', label: tableState && tableState.names === null ? t('apiExplorer.loadingTables') : t('apiExplorer.allTablesList') },
     ...(target.table && !tableNames.includes(target.table) ? [{ value: target.table, label: target.table }] : []),
     ...tableNames.map((t) => ({ value: t, label: t })),
   ];
   const dbOptions = [
     ...(target.service && !knownService ? [{ value: target.service, label: target.service }] : []),
     ...(!target.service ? [{ value: '', label: services === null ? t('apiExplorer.loadingDatabases') : t('apiExplorer.chooseDatabase') }] : []),
-    ...(services || []).map((s) => ({ value: s.name, label: s.is_active ? s.name : `${s.name} (paused)` })),
+    ...(services || []).map((s) => ({ value: s.name, label: s.is_active ? s.name : `${s.name} (${t('services.status.paused')})` })),
   ];
   const needsScope = (method === 'PATCH' || method === 'DELETE') && target.records && !param('filter') && !param('ids');
   const fieldList = param('fields').split(',').map((s) => s.trim()).filter(Boolean);
@@ -925,7 +935,7 @@ export function ApiExplorer() {
                       <>
                         {method === 'PUT' && t('apiExplorer.filterPutHelp')}{' '}
                         {t('apiExplorer.filterHelp')}{' '}
-                        <a class="text-brand-fg hover:underline" href={`${DOCS_URL}/filter-syntax`} target="_blank" rel="noopener noreferrer">{t('apiExplorer.filterSyntax')}</a>
+                        <a class="text-brand-fg hover:underline" href={`${DOCS_URL}#filter-syntax`} target="_blank" rel="noopener noreferrer">{t('apiExplorer.filterSyntax')}</a>
                       </>
                     }
                   >

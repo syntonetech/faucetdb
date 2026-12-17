@@ -196,7 +196,7 @@ func PrintNotice() {
 		"Disable with: faucet config set telemetry.enabled false  (or set FAUCET_TELEMETRY=0)",
 	)
 	fmt.Fprintln(os.Stderr,
-		"See: https://github.com/faucetdb/faucet/blob/main/TELEMETRY.md",
+		"See: https://github.com/syntonetech/faucetdb/blob/main/TELEMETRY.md",
 	)
 	fmt.Fprintln(os.Stderr)
 }

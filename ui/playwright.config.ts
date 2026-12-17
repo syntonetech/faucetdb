@@ -17,5 +17,8 @@ export default defineConfig({
     reuseExistingServer: !process.env.CI,
     timeout: 60_000,
   },
-  outputDir: path.resolve(process.cwd(), '../../Development/I18n/Tests/playwright-results'),
+  outputDir: path.resolve(
+    process.env.FAUCET_TEST_ARTIFACT_DIR || path.resolve(process.cwd(), '../../Development/V0.1.15-syntone.6.5'),
+    'Tests/playwright-results',
+  ),
 });

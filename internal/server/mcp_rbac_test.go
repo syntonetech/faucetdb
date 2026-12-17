@@ -454,10 +454,10 @@ func TestPausedAndFailedServicesExplainThemselves(t *testing.T) {
 
 	// A service that failed to connect makes /readyz degraded without
 	// exposing the driver error.
-	env.registry.Fail("broken", errors.New("dial tcp 10.0.0.9:5432: connection refused"))
+	env.registry.Fail("broken", errors.New("dial tcp 192.0.2.9:5432: connection refused"))
 	rr = env.do(t, "GET", "/readyz", nil, nil)
 	assertStatus(t, rr, http.StatusServiceUnavailable)
-	if !strings.Contains(rr.Body.String(), `"broken":"error: not connected"`) || strings.Contains(rr.Body.String(), "10.0.0.9") {
+	if !strings.Contains(rr.Body.String(), `"broken":"error: not connected"`) || strings.Contains(rr.Body.String(), "192.0.2.9") {
 		t.Errorf("readyz body = %s", rr.Body.String())
 	}
 }

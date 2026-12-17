@@ -6,11 +6,11 @@
 // served at /mcp on the same port and authenticates with an API key in the
 // X-API-Key header.
 //
-// Install:
+// Build from this source repository:
 //
-//	go install github.com/faucetdb/faucet/cmd/faucet@latest
+//	go build -o faucet ./cmd/faucet
 //
-// Docs: https://wiki.faucetdb.ai
+// Project guide: https://github.com/syntonetech/faucetdb#readme
 package main
 
 import (

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -492,7 +493,10 @@ func TestRoleCRUD(t *testing.T) {
 	}
 
 	// --- Delete ---
-	rr = env.do(t, "DELETE", "/api/v1/system/role/"+roleIDStr, nil)
+	// Permanent deletion requires an inactive role and an admin session.
+	rr = env.do(t, "PUT", "/api/v1/system/role/"+roleIDStr, toJSON(t, map[string]interface{}{"is_active": false}))
+	assertStatus(t, rr, http.StatusOK)
+	rr = env.doAsAdmin(t, "DELETE", "/api/v1/system/role/"+roleIDStr, nil, 1)
 	assertStatus(t, rr, http.StatusOK)
 
 	var delResp map[string]interface{}
@@ -785,15 +789,104 @@ func TestUpdateRole_NotFound(t *testing.T) {
 func TestDeleteRole_NotFound(t *testing.T) {
 	env := newTestEnv(t)
 
-	rr := env.do(t, "DELETE", "/api/v1/system/role/99999", nil)
+	rr := env.doAsAdmin(t, "DELETE", "/api/v1/system/role/99999", nil, 1)
 	assertStatus(t, rr, http.StatusNotFound)
 }
 
 func TestDeleteRole_InvalidID(t *testing.T) {
 	env := newTestEnv(t)
 
-	rr := env.do(t, "DELETE", "/api/v1/system/role/abc", nil)
+	rr := env.doAsAdmin(t, "DELETE", "/api/v1/system/role/abc", nil, 1)
 	assertStatus(t, rr, http.StatusBadRequest)
+}
+
+func TestDeleteRole_RequiresInactiveRoleAndNoKeys(t *testing.T) {
+	env := newTestEnv(t)
+	role := env.seedRole(t, "guarded-role")
+	path := fmt.Sprintf("/api/v1/system/role/%d", role.ID)
+
+	rr := env.doAsAdmin(t, "DELETE", path, nil, 17)
+	assertStatus(t, rr, http.StatusConflict)
+	if !strings.Contains(rr.Body.String(), "inactive") {
+		t.Errorf("active-role conflict should explain the inactive requirement: %s", rr.Body.String())
+	}
+
+	role.IsActive = false
+	if err := env.store.UpdateRole(t.Context(), role); err != nil {
+		t.Fatalf("deactivate role: %v", err)
+	}
+	key := &model.APIKey{KeyHash: config.HashAPIKey("faucet_guarded_role_key"), KeyPrefix: "faucet_g", Label: "guarded", RoleID: role.ID, IsActive: false}
+	if err := env.store.CreateAPIKey(t.Context(), key); err != nil {
+		t.Fatalf("create revoked key: %v", err)
+	}
+	rr = env.doAsAdmin(t, "DELETE", path, nil, 17)
+	assertStatus(t, rr, http.StatusConflict)
+	if !strings.Contains(rr.Body.String(), "associated API keys") {
+		t.Errorf("role-key conflict should explain dependency: %s", rr.Body.String())
+	}
+}
+
+func TestPermanentDeletionHandlersRequireAdminPrincipal(t *testing.T) {
+	env := newTestEnv(t)
+	role := env.seedRole(t, "auth-guard-role")
+	role.IsActive = false
+	if err := env.store.UpdateRole(t.Context(), role); err != nil {
+		t.Fatalf("deactivate role: %v", err)
+	}
+	key := &model.APIKey{KeyHash: config.HashAPIKey("faucet_auth_guard_key"), KeyPrefix: "faucet_a", Label: "auth guard", RoleID: role.ID, IsActive: false}
+	if err := env.store.CreateAPIKey(t.Context(), key); err != nil {
+		t.Fatalf("create revoked key: %v", err)
+	}
+	apiPrincipal := &rbac.Principal{Type: rbac.PrincipalAPIKey, KeyID: 22, RoleID: role.ID}
+
+	rr := env.doAsPrincipal(t, "DELETE", fmt.Sprintf("/api/v1/system/api-key/%d/permanent", key.ID), nil, apiPrincipal)
+	assertStatus(t, rr, http.StatusForbidden)
+	rr = env.doAsPrincipal(t, "DELETE", fmt.Sprintf("/api/v1/system/role/%d", role.ID), nil, apiPrincipal)
+	assertStatus(t, rr, http.StatusForbidden)
+	rr = env.do(t, "DELETE", fmt.Sprintf("/api/v1/system/api-key/%d/permanent", key.ID), nil)
+	assertStatus(t, rr, http.StatusForbidden)
+}
+
+func TestPermanentlyDeleteAPIKey(t *testing.T) {
+	env := newTestEnv(t)
+	role := env.seedRole(t, "key-delete-role")
+	adminID := int64(37)
+
+	secret := "faucet_permanent_delete_secret"
+	key := &model.APIKey{
+		KeyHash: config.HashAPIKey(secret), KeyPrefix: "faucet_p", Label: "Disposable integration key",
+		RoleID: role.ID, IsActive: true, ExpiresAt: func() *time.Time { past := time.Now().Add(-time.Hour); return &past }(),
+	}
+	if err := env.store.CreateAPIKey(t.Context(), key); err != nil {
+		t.Fatalf("create key: %v", err)
+	}
+	otherSecret := "faucet_other_key_remains_valid"
+	other := &model.APIKey{
+		KeyHash: config.HashAPIKey(otherSecret), KeyPrefix: "faucet_o", Label: "Other key",
+		RoleID: role.ID, IsActive: true,
+	}
+	if err := env.store.CreateAPIKey(t.Context(), other); err != nil {
+		t.Fatalf("create unaffected key: %v", err)
+	}
+
+	// Expiry alone must not qualify as revocation: active is the authoritative state.
+	path := fmt.Sprintf("/api/v1/system/api-key/%d/permanent", key.ID)
+	rr := env.doAsAdmin(t, "DELETE", path, nil, adminID)
+	assertStatus(t, rr, http.StatusConflict)
+
+	// Keep the historical DELETE endpoint as revocation, then permanently delete separately.
+	rr = env.doAsAdmin(t, "DELETE", fmt.Sprintf("/api/v1/system/api-key/%d", key.ID), nil, adminID)
+	assertStatus(t, rr, http.StatusOK)
+	rr = env.doAsAdmin(t, "DELETE", path, nil, adminID)
+	assertStatus(t, rr, http.StatusOK)
+
+	if _, err := env.authSvc.ValidateAPIKey(t.Context(), secret); err == nil {
+		t.Fatal("deleted API key still authenticates")
+	}
+	if _, err := env.authSvc.ValidateAPIKey(t.Context(), otherSecret); err != nil {
+		t.Fatalf("deleting one key affected another key: %v", err)
+	}
+
 }
 
 // ---------------------------------------------------------------------------
