@@ -85,6 +85,16 @@ try {
     $bundle = $http.GetStringAsync($baseUrl + $bundlePath).GetAwaiter().GetResult()
     if (-not $bundle.Contains('欢迎使用 Faucet') -or -not $bundle.Contains('Sign in to Faucet')) { throw 'Embedded UI does not contain both Chinese and English locale text.' }
 
+    foreach ($routePath in @('/business-knowledge', '/roles', '/api-keys', '/mcp-config')) {
+        $routeRequest = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $baseUrl + $routePath)
+        $routeRequest.Headers.Accept.ParseAdd('text/html,application/xhtml+xml')
+        $routeResponse = $http.SendAsync($routeRequest).GetAwaiter().GetResult()
+        $routeBody = $routeResponse.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+        if ([int]$routeResponse.StatusCode -ne 200 -or -not $routeBody.Contains('<div id="app">')) { throw "Embedded SPA route $routePath returned $([int]$routeResponse.StatusCode) or not the SPA entrypoint." }
+    }
+    $missingAssetResponse = $http.GetAsync($baseUrl + '/assets/missing-rc3-smoke.js').GetAwaiter().GetResult()
+    if ([int]$missingAssetResponse.StatusCode -ne 404) { throw "Missing static asset returned $([int]$missingAssetResponse.StatusCode), expected 404." }
+
     $anonymousResponse = $http.GetAsync($baseUrl + '/mcp').GetAwaiter().GetResult()
     if ([int]$anonymousResponse.StatusCode -ne 401) { throw "Anonymous MCP status was $([int]$anonymousResponse.StatusCode), expected 401." }
 
@@ -114,7 +124,7 @@ try {
     $badHostResponse = $http.SendAsync($badHost).GetAwaiter().GetResult()
     if ([int]$badHostResponse.StatusCode -ne 403) { throw "Unlisted Host status was $([int]$badHostResponse.StatusCode), expected 403." }
 
-    "version=$($version.version) commit=$($version.commit) windows=$($version.os)/$($version.arch) sha256=verified sqlite_migrations=started health=200 anonymous_mcp=401 authorized_initialize=200 rejected_host=403 embedded_ui_locales=zh-CN,en-US"
+    "version=$($version.version) commit=$($version.commit) windows=$($version.os)/$($version.arch) sha256=verified sqlite_migrations=started health=200 spa_routes_200=/business-knowledge,/roles,/api-keys,/mcp-config missing_asset=404 anonymous_mcp=401 authorized_initialize=200 rejected_host=403 embedded_ui_locales=zh-CN,en-US"
 }
 finally {
     if ($http) { $http.Dispose() }
