@@ -26,6 +26,8 @@ try {
     }
     $packageCommit = (Get-Content -LiteralPath (Join-Path $packageDir 'git-commit.txt') -Raw).Trim()
     if ($version.commit -ne $packageCommit) { throw "EXE commit $($version.commit) does not match package commit $packageCommit." }
+    $buildRecord = Get-Content -LiteralPath (Join-Path $packageDir 'build-record.json') -Raw | ConvertFrom-Json
+    if ($buildRecord.version -ne $version.version -or $buildRecord.git_commit -ne $version.commit) { throw 'Build record identity does not match the executable.' }
     foreach ($line in (Get-Content -LiteralPath (Join-Path $packageDir 'checksums.txt'))) {
         if ($line -notmatch '^([0-9a-fA-F]{64})  (.+)$') { throw "Invalid package checksum entry: $line" }
         $expected = $Matches[1].ToLowerInvariant()
@@ -37,6 +39,12 @@ try {
     if (-not (Test-Path -LiteralPath $zipSidecar)) { throw 'ZIP SHA-256 sidecar is missing.' }
     $zipLine = (Get-Content -LiteralPath $zipSidecar -Raw).Trim()
     if ($zipLine -notmatch '^([0-9a-fA-F]{64})\s+(.+)$' -or $Matches[1].ToLowerInvariant() -ne (Get-FileHash -Algorithm SHA256 -LiteralPath $ArchivePath).Hash.ToLowerInvariant()) { throw 'ZIP SHA-256 sidecar does not match the archive.' }
+    $publishedExe = Join-Path (Split-Path -Parent $ArchivePath) 'faucet_v0.1.15-syntone.6.5-rc1_windows_amd64.exe'
+    $exeSidecar = $publishedExe + '.sha256'
+    if (-not (Test-Path -LiteralPath $publishedExe) -or -not (Test-Path -LiteralPath $exeSidecar)) { throw 'Standalone EXE or its SHA-256 sidecar is missing.' }
+    $exeLine = (Get-Content -LiteralPath $exeSidecar -Raw).Trim()
+    if ($exeLine -notmatch '^([0-9a-fA-F]{64})\s+(.+)$' -or $Matches[1].ToLowerInvariant() -ne (Get-FileHash -Algorithm SHA256 -LiteralPath $publishedExe).Hash.ToLowerInvariant()) { throw 'EXE SHA-256 sidecar does not match the executable.' }
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $publishedExe).Hash -ne (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash) { throw 'Standalone EXE does not match the archive executable.' }
 
     $runtimeConfig = (Get-Content -LiteralPath $templatePath -Raw).Replace("  allowed_hosts: []", "  allowed_hosts:`r`n    - faucet.example.com")
     [IO.File]::WriteAllText($configPath, $runtimeConfig, [Text.UTF8Encoding]::new($false))
