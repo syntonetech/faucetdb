@@ -76,7 +76,9 @@ try {
         Copy-Item -LiteralPath (Join-Path $repoRoot 'THIRD-PARTY-NOTICES.md'),(Join-Path $repoRoot 'THIRD-PARTY-LICENSES.csv') -Destination $stageDir
         Copy-Item -LiteralPath (Join-Path $repoRoot 'licenses') -Destination $stageDir -Recurse
         Copy-Item -LiteralPath (Join-Path $repoRoot 'SECURITY.md') -Destination (Join-Path $stageDir 'SECURITY.md')
-        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'CHANGELOG-syntone66.md'),(Join-Path $PSScriptRoot 'NOTICE-syntone66.txt'),(Join-Path $PSScriptRoot 'faucet.yaml.example') -Destination $stageDir
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'CHANGELOG-syntone66.md') -Destination (Join-Path $stageDir 'CHANGELOG.md')
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'NOTICE-syntone66.txt') -Destination (Join-Path $stageDir 'NOTICE')
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'faucet.yaml.example') -Destination $stageDir
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'WINDOWS-DEPLOYMENT-syntone66.md') -Destination (Join-Path $stageDir 'WINDOWS-DEPLOYMENT.md')
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'UPGRADE-AND-ROLLBACK-syntone66.md') -Destination (Join-Path $stageDir 'UPGRADE-AND-ROLLBACK.md')
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'KNOWLEDGE-ADMINISTRATION.md'),(Join-Path $repoRoot 'internal\knowledge\Faucet-Business-Knowledge-1.0.0.schema.json'),(Join-Path $repoRoot 'internal\knowledge\Faucet-Business-Knowledge-1.0.0.example.json') -Destination $stageDir
