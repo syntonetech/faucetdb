@@ -3,6 +3,7 @@ package connector
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
@@ -288,7 +289,7 @@ func TestRegistryPoolUpdateAppliesWithoutReplacingConnector(t *testing.T) {
 	r := NewRegistry()
 	var current *mockConnector
 	r.RegisterDriver("mock", func() Connector { current = &mockConnector{}; return current })
-	initial := ConnectionConfig{Driver: "mock", DSN: "same", MaxOpenConns: 10, MaxIdleConns: 2}
+	initial := ConnectionConfig{Driver: "mock", DSN: "same", MaxOpenConns: 10, MaxIdleConns: 2, PoolConfigVersion: 1}
 	if err := r.Connect("svc", initial); err != nil {
 		t.Fatal(err)
 	}
@@ -381,11 +382,9 @@ func TestRegistryInterleavedPreparationPauseDeleteDrainsLease(t *testing.T) {
 		t.Fatal("candidate Connect did not reach the controlled barrier")
 	}
 
-	// Pause/delete commits while replacement validation is blocked. The old
-	// connection must leave the registry immediately but remain open for its lease.
-	if err := r.CommitServiceConfig("svc", "svc", ConnectionConfig{Driver: "controlled", DSN: "old"}, nil, false, func() error { return nil }); err != nil {
-		t.Fatalf("pause service: %v", err)
-	}
+	// A pause while replacement validation is blocked invalidates the candidate.
+	// The old connection leaves the registry but remains open for its lease.
+	r.Pause("svc")
 	if r.IsConnected("svc") {
 		t.Fatal("paused service remained registered before the prepared candidate committed")
 	}
@@ -395,42 +394,47 @@ func TestRegistryInterleavedPreparationPauseDeleteDrainsLease(t *testing.T) {
 
 	close(candidate.connectGate)
 	if err := <-connectDone; err != nil {
-		t.Fatalf("candidate Connect: %v", err)
+		t.Fatalf("superseded candidate Connect: %v", err)
 	}
-	if !r.IsConnected("svc") {
-		t.Fatal("candidate commit did not install the connection")
+	if state := r.State("svc"); !state.Paused || state.Connected {
+		t.Fatalf("slow connect undid pause: %+v", state)
+	}
+	if closed, count := candidate.lifecycle(); !closed || count != 1 {
+		t.Fatalf("superseded candidate was not disposed once: closed=%v disconnects=%d", closed, count)
 	}
 	if closed, _ := old.lifecycle(); closed {
-		t.Fatal("candidate replacement closed the old connector before its lease released")
+		t.Fatal("pause closed the old connector before its lease released")
 	}
-	// The original lease releases the retired old pool after its request ends.
-	// Release is idempotent, so the deferred cleanup remains safe.
+	// Releasing the last old lease closes the retired pool exactly once.
 	oldRelease()
 	if closed, count := old.lifecycle(); !closed || count != 1 {
 		t.Fatalf("last old lease did not close retired connector once: closed=%v disconnects=%d", closed, count)
 	}
 
-	// The lease release is once-only and closes the retired pool exactly once.
-	conn, _, releaseAgain, err := r.Acquire("svc")
-	if err != nil || conn != candidate {
-		t.Fatalf("candidate not available after commit: conn=%v err=%v", conn, err)
+	if err := r.Connect("svc", ConnectionConfig{Driver: "controlled", DSN: "resumed"}); err != nil {
+		t.Fatalf("resume service: %v", err)
 	}
-	if err := r.CommitServiceConfig("svc", "svc", ConnectionConfig{Driver: "controlled", DSN: "candidate"}, nil, false, nil); err != nil {
+	conn, _, releaseAgain, err := r.Acquire("svc")
+	if err != nil || conn == candidate {
+		t.Fatalf("resumed candidate not available: conn=%v err=%v", conn, err)
+	}
+	resumed := conn.(*interleavingConnector)
+	if err := r.CommitServiceConfig("svc", "svc", ConnectionConfig{Driver: "controlled", DSN: "resumed"}, nil, false, nil); err != nil {
 		t.Fatalf("delete service: %v", err)
 	}
 	if r.IsConnected("svc") {
 		t.Fatal("deleted service remained registered")
 	}
-	if closed, count := candidate.lifecycle(); closed || count != 0 {
+	if closed, count := resumed.lifecycle(); closed || count != 0 {
 		t.Fatalf("delete closed candidate with a live lease: closed=%v disconnects=%d", closed, count)
 	}
 	releaseAgain()
-	if closed, count := candidate.lifecycle(); !closed || count != 1 {
+	if closed, count := resumed.lifecycle(); !closed || count != 1 {
 		t.Fatalf("last lease did not close deleted candidate once: closed=%v disconnects=%d", closed, count)
 	}
 }
 
-func TestRegistryFailedReplacementCandidatePreservesActiveConnector(t *testing.T) {
+func TestRegistryFailedReplacementDropsStaleActiveConnector(t *testing.T) {
 	r := NewRegistry()
 	var factoryMu sync.Mutex
 	var created []*interleavingConnector
@@ -451,12 +455,12 @@ func TestRegistryFailedReplacementCandidatePreservesActiveConnector(t *testing.T
 	if err := r.Connect("svc", ConnectionConfig{Driver: "controlled", DSN: "failed-candidate"}); err == nil {
 		t.Fatal("expected failed candidate to be rejected")
 	}
-	got, err := r.Get("svc")
-	if err != nil || got != old {
-		t.Fatalf("failed candidate replaced active connector: got=%v err=%v", got, err)
+	_, err := r.Get("svc")
+	if !errors.Is(err, ErrServiceNotConnected) {
+		t.Fatalf("failed candidate should fail closed, got error %v", err)
 	}
-	if closed, _ := old.lifecycle(); closed {
-		t.Fatal("failed candidate closed the old active connector")
+	if closed, count := old.lifecycle(); !closed || count != 1 {
+		t.Fatalf("stale active connector was not disposed: closed=%v disconnects=%d", closed, count)
 	}
 	if closed, count := created[1].lifecycle(); !closed || count != 1 {
 		t.Fatalf("failed candidate was not disposed once: closed=%v disconnects=%d", closed, count)

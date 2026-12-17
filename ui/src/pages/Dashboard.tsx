@@ -7,7 +7,7 @@ import { ButtonLink, CopyButton, PageHeader, Panel, Skeleton, StatusDot } from '
 import { apiFetch } from '../hooks/useApi';
 import { describeConnection, engineForDriver } from '../lib/drivers';
 import { serverOrigin } from '../lib/format';
-import { useHealth } from '../lib/server';
+import { serviceHealth, useHealth } from '../lib/server';
 import { useI18n } from '../i18n/provider';
 
 interface Counts {
@@ -127,6 +127,17 @@ export function Dashboard() {
                 <ul class="divide-y divide-line">
                   {data.services.map((svc) => {
                     const check = checks[svc.name];
+                    const health = serviceHealth(svc, check);
+                    const labelKey =
+                      health.status === 'idle'
+                        ? 'services.status.paused'
+                        : health.status === 'ok'
+                          ? 'services.status.connected'
+                          : health.status === 'bad' && (svc.status === 'error' || check === 'error: not connected')
+                            ? 'services.status.notConnected'
+                            : health.status === 'bad'
+                              ? 'services.status.unreachable'
+                              : 'services.status.notConnected';
                     return (
                       <li key={svc.name} class="flex items-center gap-3 px-5 py-3">
                         <DbLogo driver={svc.driver} size={28} />
@@ -137,15 +148,7 @@ export function Dashboard() {
                             {describeConnection(svc.driver, svc.connection) && ` · ${describeConnection(svc.driver, svc.connection)}`}
                           </p>
                         </div>
-                        {!svc.is_active ? (
-                          <StatusDot status="idle" label={t('services.status.paused')} />
-                        ) : check === 'ok' ? (
-                          <StatusDot status="ok" label={t('services.status.connected')} />
-                        ) : check ? (
-                          <StatusDot status="bad" label={t('services.status.unreachable')} />
-                        ) : (
-                          <StatusDot status="warn" label={t('services.status.notConnected')} />
-                        )}
+                        <StatusDot status={health.status} label={t(labelKey)} />
                       </li>
                     );
                   })}

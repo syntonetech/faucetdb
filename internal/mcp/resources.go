@@ -175,7 +175,8 @@ func (s *MCPServer) handleSchemaResource(
 	// or changes the historical service and object schema checks.
 	conn, err := s.registry.GetContext(ctx, serviceName)
 	if err != nil {
-		return nil, errors.New(s.serviceUnavailable(ctx, serviceName))
+		// Do not wrap err: the registry error names every connected service.
+		return nil, errors.New(s.serviceUnavailable(ctx, serviceName, err))
 	}
 
 	objects, err := listCatalogObjects(ctx, conn, opts.schema, "", "")

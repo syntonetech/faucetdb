@@ -364,7 +364,7 @@ func (s *MCPServer) handleListTables(
 
 	conn, err := s.registry.GetContext(ctx, serviceName)
 	if err != nil {
-		return toolError("%s", s.serviceUnavailable(ctx, serviceName))
+		return toolError("%s", s.serviceUnavailable(ctx, serviceName, err))
 	}
 
 	objects, err := listCatalogObjects(ctx, conn, optionalString(request, "schema"), optionalString(request, "search"), optionalString(request, "object_type"))
@@ -485,7 +485,7 @@ func (s *MCPServer) handleSearchSchema(ctx context.Context, request mcp.CallTool
 	}
 	conn, err := s.registry.GetContext(ctx, service)
 	if err != nil {
-		return toolError("%s", s.serviceUnavailable(ctx, service))
+		return toolError("%s", s.serviceUnavailable(ctx, service, err))
 	}
 	reader, ok := conn.(connector.SchemaCatalog)
 	if !ok {
@@ -596,7 +596,7 @@ func (s *MCPServer) handleDescribeTables(ctx context.Context, request mcp.CallTo
 	}
 	conn, err := s.registry.GetContext(ctx, service)
 	if err != nil {
-		return toolError("%s", s.serviceUnavailable(ctx, service))
+		return toolError("%s", s.serviceUnavailable(ctx, service, err))
 	}
 	for i, name := range names {
 		if !permitted[i] {
@@ -638,7 +638,7 @@ func (s *MCPServer) handleDescribeTable(
 
 	conn, err := s.registry.GetContext(ctx, serviceName)
 	if err != nil {
-		return toolError("%s", s.serviceUnavailable(ctx, serviceName))
+		return toolError("%s", s.serviceUnavailable(ctx, serviceName, err))
 	}
 
 	table, err := conn.IntrospectTable(ctx, canonicalTable)
@@ -730,7 +730,7 @@ func (s *MCPServer) handleQuery(
 
 	conn, err := s.registry.GetContext(ctx, serviceName)
 	if err != nil {
-		return toolError("%s", s.serviceUnavailable(ctx, serviceName))
+		return toolError("%s", s.serviceUnavailable(ctx, serviceName, err))
 	}
 
 	// Parse the projection (plain columns and/or aggregates).
@@ -917,7 +917,7 @@ func (s *MCPServer) handleInsert(
 
 	conn, err := s.registry.GetContext(ctx, serviceName)
 	if err != nil {
-		return toolError("%s", s.serviceUnavailable(ctx, serviceName))
+		return toolError("%s", s.serviceUnavailable(ctx, serviceName, err))
 	}
 
 	insertReq := connector.InsertRequest{
@@ -1014,7 +1014,7 @@ func (s *MCPServer) handleUpdate(
 
 	conn, err := s.registry.GetContext(ctx, serviceName)
 	if err != nil {
-		return toolError("%s", s.serviceUnavailable(ctx, serviceName))
+		return toolError("%s", s.serviceUnavailable(ctx, serviceName, err))
 	}
 
 	// Parse filter with startIndex offset past the SET columns so that
@@ -1116,7 +1116,7 @@ func (s *MCPServer) handleDelete(
 
 	conn, err := s.registry.GetContext(ctx, serviceName)
 	if err != nil {
-		return toolError("%s", s.serviceUnavailable(ctx, serviceName))
+		return toolError("%s", s.serviceUnavailable(ctx, serviceName, err))
 	}
 
 	// Parse filter.
@@ -1198,7 +1198,7 @@ func (s *MCPServer) handleRawSQL(
 
 	conn, err := s.registry.GetContext(ctx, serviceName)
 	if err != nil {
-		return toolError("%s", s.serviceUnavailable(ctx, serviceName))
+		return toolError("%s", s.serviceUnavailable(ctx, serviceName, err))
 	}
 
 	// Convert params to []interface{} for the query.

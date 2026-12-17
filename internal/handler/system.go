@@ -246,11 +246,7 @@ func (h *SystemHandler) ListServices(w http.ResponseWriter, r *http.Request) {
 
 	resources := make([]map[string]interface{}, 0, len(services))
 	for i := range services {
-		item := serviceToMap(&services[i])
-		connected := h.registry.IsConnected(services[i].Name)
-		item["connected"] = connected
-		item["runtime_config_applied"] = connected
-		resources = append(resources, item)
+		resources = append(resources, h.serviceToMap(&services[i]))
 	}
 
 	writeJSON(w, http.StatusOK, model.ListResponse{
@@ -340,21 +336,22 @@ func (h *SystemHandler) CreateService(w http.ResponseWriter, r *http.Request) {
 	svc.DSN = connector.SanitizeDSN(svc.Driver, svc.DSN)
 
 	cfg := connector.ConfigFromService(&svc)
-	candidate, connectErr := h.registry.Prepare(cfg)
-	if err := h.registry.CommitServiceConfig("", svc.Name, cfg, candidate, true, func() error {
+	connectErr := checkSQLiteFile(&svc)
+	var candidate connector.Connector
+	if connectErr == nil {
+		candidate, connectErr = h.registry.Prepare(cfg)
+	}
+	if err := h.registry.CommitServiceConfigWithError("", svc.Name, cfg, candidate, true, connectErr, func() error {
 		return h.store.CreateService(r.Context(), &svc)
 	}); err != nil {
 		writeError(w, http.StatusInternalServerError, "Failed to create service: "+err.Error())
 		return
 	}
-	resp := serviceToMap(&svc)
+	resp := h.serviceToMap(&svc)
 	if connectErr != nil {
 		// Service is persisted but connection failed — report it but don't fail the create.
 		resp["connection_warning"] = "Service saved but connection failed. Check the connection settings and try again."
 	}
-	resp["connected"] = h.registry.IsConnected(svc.Name)
-	resp["runtime_config_applied"] = resp["connected"]
-
 	writeJSON(w, http.StatusCreated, resp)
 }
 
@@ -373,15 +370,9 @@ func (h *SystemHandler) GetService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result := serviceToMap(svc)
-	connected := h.registry.IsConnected(svc.Name)
-	result["connected"] = connected
-	result["runtime_config_applied"] = connected
-	writeJSON(w, http.StatusOK, result)
+	writeJSON(w, http.StatusOK, h.serviceToMap(svc))
 }
 
-// UpdateService modifies an existing service configuration.
-// PUT /api/v1/system/service/{serviceName}
 // DeleteService removes a service and disconnects it.
 // DELETE /api/v1/system/service/{serviceName}
 func (h *SystemHandler) DeleteService(w http.ResponseWriter, r *http.Request) {
@@ -547,6 +538,71 @@ func sqliteFileExists(dsn string) error {
 	return nil
 }
 
+func checkSQLiteFile(svc *model.ServiceConfig) error {
+	if svc.Driver != "sqlite" {
+		return nil
+	}
+	return sqliteFileExists(svc.DSN)
+}
+
+func serviceConnConfig(svc *model.ServiceConfig) connector.ConnectionConfig {
+	return connector.ConfigFromService(svc)
+}
+
+func (h *SystemHandler) connectService(svc *model.ServiceConfig) error {
+	if err := checkSQLiteFile(svc); err != nil {
+		h.registry.Fail(svc.Name, err)
+		return err
+	}
+	return h.registry.Connect(svc.Name, serviceConnConfig(svc))
+}
+
+// ReconnectService reconnects an active service from its persisted settings.
+// POST /api/v1/system/service/{serviceName}/reconnect
+func (h *SystemHandler) ReconnectService(w http.ResponseWriter, r *http.Request) {
+	h.serviceConfigMu.Lock()
+	defer h.serviceConfigMu.Unlock()
+	name := chi.URLParam(r, "serviceName")
+	svc, err := h.store.GetServiceByName(r.Context(), name)
+	if err != nil {
+		if errors.Is(err, config.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "Service not found: "+name)
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "Failed to get service: "+err.Error())
+		return
+	}
+	if !svc.IsActive {
+		writeError(w, http.StatusConflict, "Service "+name+" is paused. Resume it to reconnect.")
+		return
+	}
+	if err := h.connectService(svc); err != nil {
+		writeError(w, http.StatusServiceUnavailable, "Reconnect failed: "+err.Error())
+		return
+	}
+	conn, runtimeConfig, release, err := h.registry.Acquire(name)
+	if err != nil {
+		writeServiceError(w, name, err)
+		return
+	}
+	defer release()
+	timeout := runtimeConfig.ConnectTimeout
+	if timeout <= 0 || timeout > probeTimeout {
+		timeout = probeTimeout
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	defer cancel()
+	if err := conn.Ping(ctx); err != nil {
+		writeError(w, http.StatusServiceUnavailable, "Reconnected, but the database did not respond")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"success": true,
+		"message": "Reconnected",
+		"service": h.serviceToMap(svc),
+	})
+}
+
 // Info returns server details the admin UI shows: version and drivers.
 // GET /api/v1/system/info
 func (h *SystemHandler) Info(w http.ResponseWriter, r *http.Request) {
@@ -574,6 +630,8 @@ func (h *SystemHandler) version() string {
 // TestConnection tests an active service's database connectivity by pinging it.
 // GET /api/v1/system/service/{serviceName}/test
 func (h *SystemHandler) TestConnection(w http.ResponseWriter, r *http.Request) {
+	h.serviceConfigMu.Lock()
+	defer h.serviceConfigMu.Unlock()
 	name := chi.URLParam(r, "serviceName")
 
 	conn, runtimeConfig, release, err := h.registry.Acquire(name)
@@ -591,6 +649,10 @@ func (h *SystemHandler) TestConnection(w http.ResponseWriter, r *http.Request) {
 		if !svc.IsActive {
 			ctx, cancel := context.WithTimeout(r.Context(), probeTimeout)
 			defer cancel()
+			if perr := checkSQLiteFile(svc); perr != nil {
+				writeError(w, http.StatusServiceUnavailable, "Connection failed: "+perr.Error())
+				return
+			}
 			if _, perr := h.registry.Probe(ctx, cfg); perr != nil {
 				writeError(w, http.StatusServiceUnavailable, "Connection failed: "+perr.Error())
 				return
@@ -601,13 +663,13 @@ func (h *SystemHandler) TestConnection(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		if connErr := h.registry.Connect(svc.Name, cfg); connErr != nil {
+		if connErr := h.connectService(svc); connErr != nil {
 			writeError(w, http.StatusServiceUnavailable, "Connection failed: "+connErr.Error())
 			return
 		}
 		conn, runtimeConfig, release, err = h.registry.Acquire(name)
 		if err != nil {
-			writeError(w, http.StatusServiceUnavailable, "Connection failed")
+			writeServiceError(w, name, err)
 			return
 		}
 	}
@@ -1190,6 +1252,25 @@ func (h *SystemHandler) MCPInfo(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 // Serialization helpers (avoid exposing sensitive fields like DSN, password)
 // ---------------------------------------------------------------------------
+
+func (h *SystemHandler) serviceToMap(svc *model.ServiceConfig) map[string]interface{} {
+	m := serviceToMap(svc)
+	state := h.registry.State(svc.Name)
+	m["connected"] = state.Connected
+	m["runtime_config_applied"] = state.Connected
+	switch {
+	case !svc.IsActive || state.Paused:
+		m["status"] = "paused"
+	case state.Connected:
+		m["status"] = "connected"
+	case state.Error != "":
+		m["status"] = "error"
+		m["connection_error"] = state.Error
+	default:
+		m["status"] = "disconnected"
+	}
+	return m
+}
 
 func serviceToMap(svc *model.ServiceConfig) map[string]interface{} {
 	m := map[string]interface{}{

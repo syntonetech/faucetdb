@@ -163,10 +163,18 @@ func (h *SystemHandler) UpdateService(w http.ResponseWriter, r *http.Request) {
 
 	connectionChanged := previous.Driver != existing.Driver || previous.DSN != existing.DSN || previous.PrivateKeyPath != existing.PrivateKeyPath || previous.Schema != existing.Schema || previous.Timeouts.ConnectTimeout != existing.Timeouts.ConnectTimeout
 	var candidate connector.Connector
+	var connectErr error
 	needsNewConnection := (!previous.IsActive && existing.IsActive) || connectionChanged
 	if existing.IsActive && needsNewConnection {
-		candidate, err = h.registry.Prepare(connector.ConfigFromService(existing))
-		if err != nil {
+		connectErr = checkSQLiteFile(existing)
+		if connectErr == nil {
+			candidate, connectErr = h.registry.Prepare(connector.ConfigFromService(existing))
+		}
+		if connectErr != nil && !present["connection"] {
+			// Keep the established raw-DSN update contract: callers that submit a
+			// DSN get a validation error and the saved/runtime configuration stays
+			// untouched. The admin UI's structured connection editor records the
+			// attempted settings and fails closed, matching service lifecycle state.
 			writeError(w, http.StatusUnprocessableEntity, "Could not validate the updated database connection; the saved and active configuration is unchanged")
 			return
 		}
@@ -177,13 +185,19 @@ func (h *SystemHandler) UpdateService(w http.ResponseWriter, r *http.Request) {
 	} else {
 		save = func() error { return h.store.UpdateService(r.Context(), existing) }
 	}
-	if err := h.registry.CommitServiceConfig(oldName, newName, connector.ConfigFromService(existing), candidate, existing.IsActive, save); err != nil {
+	if err := h.registry.CommitServiceConfigWithError(oldName, newName, connector.ConfigFromService(existing), candidate, existing.IsActive, connectErr, save); err != nil {
 		if newName != oldName {
 			writeError(w, http.StatusConflict, "Could not save service configuration and name change")
 		} else {
 			writeError(w, http.StatusInternalServerError, "Could not save service configuration")
 		}
 		return
+	}
+	if !existing.IsActive {
+		// Persisting an inactive service removes it from the active registry;
+		// retain an explicit paused state so REST and MCP report 503 rather than
+		// treating the configured service as missing.
+		h.registry.Pause(newName)
 	}
 	if newName != oldName {
 		principal := rbac.PrincipalFromContext(r.Context())
@@ -200,9 +214,9 @@ func (h *SystemHandler) UpdateService(w http.ResponseWriter, r *http.Request) {
 		}
 		slog.Default().Info("admin service API name change", "admin_id", adminID, "service_id", existing.ID, "old_api_name", oldName, "new_api_name", newName, "affected_role_count", roleCount, "exact_rule_count", ruleCount, "result", "succeeded")
 	}
-	resp := serviceToMap(existing)
-	connected := h.registry.IsConnected(newName)
-	resp["connected"] = connected
-	resp["runtime_config_applied"] = connected
+	resp := h.serviceToMap(existing)
+	if connectErr != nil {
+		resp["connection_warning"] = "Service updated but reconnection failed: " + connectErr.Error()
+	}
 	writeJSON(w, http.StatusOK, resp)
 }

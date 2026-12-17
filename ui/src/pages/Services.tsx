@@ -8,7 +8,7 @@ import { Button, ButtonLink, CopyButton, EmptyState, PageHeader, Panel, Skeleton
 import { apiFetch, errorMessage } from '../hooks/useApi';
 import { EngineId, describeConnection, engineForDriver } from '../lib/drivers';
 import { serverOrigin } from '../lib/format';
-import { useHealth } from '../lib/server';
+import { serviceHealth, useHealth } from '../lib/server';
 import { useI18n } from '../i18n/provider';
 
 export function Services() {
@@ -41,16 +41,44 @@ export function Services() {
     }
   }
 
+  function setResult(name: string, result?: { ok: boolean; message: string }) {
+    setRowResult((r) => {
+      const { [name]: _, ...rest } = r;
+      return result ? { ...rest, [name]: result } : rest;
+    });
+  }
+
   async function test(name: string) {
     setTesting(name);
     try {
-      await apiFetch(`/api/v1/system/service/${encodeURIComponent(name)}/test`);
-      setRowResult((r) => ({ ...r, [name]: { ok: true, message: t('services.testSucceeded') } }));
+      const res = await apiFetch(`/api/v1/system/service/${encodeURIComponent(name)}/test`);
+      setResult(name, {
+        ok: true,
+        message: res.message && res.message !== 'Connection successful' ? res.message : t('services.testSucceeded'),
+      });
+      load();
       refreshHealth();
     } catch (err) {
-      setRowResult((r) => ({ ...r, [name]: { ok: false, message: errorMessage(err, t('database.connectionStatus.error')) } }));
+      setResult(name, { ok: false, message: errorMessage(err, t('database.connectionStatus.error')) });
     } finally {
       setTesting(null);
+    }
+  }
+
+  /** Close the service's connection pool and open a fresh one. */
+  async function reconnect(name: string) {
+    setTesting(name);
+    try {
+      await apiFetch(`/api/v1/system/service/${encodeURIComponent(name)}/reconnect`, { method: 'POST' });
+      const message = t('services.reconnected', { name });
+      setResult(name, { ok: true, message });
+      toast(message);
+    } catch (err) {
+      setResult(name, { ok: false, message: errorMessage(err, t('services.reconnectFailed')) });
+    } finally {
+      setTesting(null);
+      load();
+      refreshHealth();
     }
   }
 
@@ -77,11 +105,17 @@ export function Services() {
 
   async function setActive(svc: ServiceRecord, active: boolean) {
     try {
-      await apiFetch(`/api/v1/system/service/${encodeURIComponent(svc.name)}`, {
+      const res = await apiFetch(`/api/v1/system/service/${encodeURIComponent(svc.name)}`, {
         method: 'PUT',
-        body: { is_active: active, read_only: svc.read_only, raw_sql_allowed: svc.raw_sql_allowed },
+        body: { is_active: active },
       });
-      toast(t(active ? 'services.resumed' : 'services.paused', { name: svc.name }));
+      if (active && res.connection_warning) {
+        setResult(svc.name, { ok: false, message: res.connection_warning });
+        toast(t('services.resumeFailedToConnect', { name: svc.name }), 'bad');
+      } else {
+        setResult(svc.name);
+        toast(t(active ? 'services.resumed' : 'services.paused', { name: svc.name }));
+      }
       load();
       refreshHealth();
     } catch (err) {
@@ -104,11 +138,19 @@ export function Services() {
   }
 
   function status(svc: ServiceRecord) {
-    if (!svc.is_active) return <StatusDot status="idle" label={t('services.status.paused')} />;
     const check = checks[svc.name];
-    if (check === 'ok') return <StatusDot status="ok" label={t('services.status.connected')} />;
-    if (check) return <StatusDot status="bad" label={t('services.status.unreachable')} />;
-    return <StatusDot status="warn" label={t('services.status.notConnected')} />;
+    const health = serviceHealth(svc, check);
+    const labelKey =
+      health.status === 'idle'
+        ? 'services.status.paused'
+        : health.status === 'ok'
+          ? 'services.status.connected'
+          : health.status === 'bad' && (svc.status === 'error' || check === 'error: not connected')
+            ? 'services.status.notConnected'
+            : health.status === 'bad'
+              ? 'services.status.unreachable'
+              : 'services.status.notConnected';
+    return <StatusDot status={health.status} label={t(labelKey)} />;
   }
 
   const addButton = (
@@ -122,7 +164,7 @@ export function Services() {
       <PageHeader
         title={t('navigation.services')}
         description={t('services.description')}
-        actions={services && services.length > 0 ? addButton : undefined}
+        actions={services ? addButton : undefined}
       />
 
       {loadError && <p class="mb-4 text-sm text-bad">{t('services.loadFailed')}: {loadError}</p>}
@@ -154,7 +196,10 @@ export function Services() {
             const engine = engineForDriver(svc.driver);
             const where = describeConnection(svc.driver, svc.connection);
             const endpoint = `${serverOrigin()}/api/v1/${svc.name}`;
-            const result = rowResult[svc.name];
+            const result =
+              rowResult[svc.name] ||
+              (svc.is_active && svc.status === 'error' && svc.connection_error ? { ok: false, message: svc.connection_error } : undefined);
+            const unhealthy = svc.is_active && serviceHealth(svc, checks[svc.name]).status === 'bad';
             return (
               <div key={svc.name} class={`px-5 py-4 ${flash === svc.name ? 'anim-flash' : ''}`}>
                 <div class="flex flex-wrap items-start gap-x-4 gap-y-3">
@@ -179,13 +224,27 @@ export function Services() {
                   <div class="flex flex-wrap items-center gap-1.5">
                     <ButtonLink size="sm" variant="secondary" icon="table" href={`/schema?service=${encodeURIComponent(svc.name)}`}>{t('services.browse')}</ButtonLink>
                     <ButtonLink size="sm" variant="secondary" icon="terminal" href={`/api-explorer?service=${encodeURIComponent(svc.name)}`}>{t('services.tryApi')}</ButtonLink>
-                    <Button size="sm" variant="ghost" icon="bolt" loading={testing === svc.name} onClick={() => test(svc.name)}>{t('services.test')}</Button>
+                    {!svc.is_active ? (
+                      <Button size="sm" variant="secondary" icon="play" onClick={() => setActive(svc, true)}>{t('services.resume')}</Button>
+                    ) : unhealthy ? (
+                      <Button size="sm" variant="secondary" icon="refresh" loading={testing === svc.name} onClick={() => reconnect(svc.name)}>{t('services.reconnect')}</Button>
+                    ) : (
+                      <Button size="sm" variant="ghost" icon="bolt" loading={testing === svc.name} onClick={() => test(svc.name)}>{t('services.test')}</Button>
+                    )}
                     <Button size="sm" variant="ghost" icon="pencil" onClick={() => setDrawer({ open: true, editing: svc })}>{t('common.edit')}</Button>
                     <RowMenu
                       items={[
-                        svc.is_active
-                          ? { labelKey: 'services.pauseApi', onClick: () => setActive(svc, false) }
-                          : { labelKey: 'services.resumeApi', onClick: () => setActive(svc, true) },
+                        ...(svc.is_active
+                          ? [
+                              unhealthy
+                                ? { labelKey: 'services.test', onClick: () => test(svc.name) }
+                                : { labelKey: 'services.reconnect', onClick: () => reconnect(svc.name) },
+                              { labelKey: 'services.pauseApi', onClick: () => setActive(svc, false) },
+                            ]
+                          : [
+                              { labelKey: 'services.test', onClick: () => test(svc.name) },
+                              { labelKey: 'services.resumeApi', onClick: () => setActive(svc, true) },
+                            ]),
                         { labelKey: 'common.remove', danger: true, onClick: () => remove(svc) },
                       ]}
                     />

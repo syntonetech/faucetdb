@@ -11,6 +11,21 @@ import (
 // Factory creates a connector instance.
 type Factory func() Connector
 
+// Registry lookup errors let callers distinguish a missing service from one
+// that is deliberately paused or failed to connect.
+var (
+	ErrServiceNotFound     = errors.New("service not found")
+	ErrServicePaused       = errors.New("service is paused")
+	ErrServiceNotConnected = errors.New("service is not connected")
+)
+
+// ServiceState describes a service's live connection state.
+type ServiceState struct {
+	Connected bool
+	Paused    bool
+	Error     string
+}
+
 type registryEntry struct {
 	conn     Connector
 	config   ConnectionConfig
@@ -26,6 +41,9 @@ type Registry struct {
 	mu        sync.RWMutex
 	factories map[string]Factory
 	active    map[string]*registryEntry
+	paused    map[string]bool
+	failed    map[string]string
+	gen       map[string]uint64
 }
 
 type serviceLeaseKey struct{}
@@ -38,7 +56,13 @@ type serviceLease struct {
 
 // NewRegistry creates an empty registry.
 func NewRegistry() *Registry {
-	return &Registry{factories: make(map[string]Factory), active: make(map[string]*registryEntry)}
+	return &Registry{
+		factories: make(map[string]Factory),
+		active:    make(map[string]*registryEntry),
+		paused:    make(map[string]bool),
+		failed:    make(map[string]string),
+		gen:       make(map[string]uint64),
+	}
 }
 
 // RegisterDriver registers a connector factory.
@@ -67,15 +91,42 @@ func (r *Registry) Prepare(cfg ConnectionConfig) (Connector, error) {
 	return conn, nil
 }
 
-// Connect prepares and atomically installs a connector. If the new connection
-// fails, the current connector remains available.
+// Connect prepares and installs a connector. A failed replacement removes the
+// old connector so requests cannot silently continue against a stale database
+// after a configuration edit. Generation checks prevent a slow connection
+// attempt from undoing a later pause, delete, or edit.
 func (r *Registry) Connect(serviceName string, cfg ConnectionConfig) error {
+	r.mu.Lock()
+	r.gen[serviceName]++
+	generation := r.gen[serviceName]
+	r.mu.Unlock()
+
 	conn, err := r.Prepare(cfg)
+
+	r.mu.Lock()
+	if r.gen[serviceName] != generation {
+		r.mu.Unlock()
+		if conn != nil {
+			_ = conn.Disconnect()
+		}
+		return err
+	}
 	if err != nil {
+		dispose := r.failLocked(serviceName, err)
+		r.mu.Unlock()
+		if dispose != nil {
+			_ = dispose.Disconnect()
+		}
 		return fmt.Errorf("failed to connect service %q: %w", serviceName, err)
 	}
-	if err := r.CommitServiceConfig(serviceName, serviceName, cfg, conn, true, func() error { return nil }); err != nil {
-		return err
+	old := r.active[serviceName]
+	r.active[serviceName] = &registryEntry{conn: conn, config: cfg}
+	delete(r.paused, serviceName)
+	delete(r.failed, serviceName)
+	dispose := retireEntry(old)
+	r.mu.Unlock()
+	if dispose != nil {
+		_ = dispose.Disconnect()
 	}
 	return nil
 }
@@ -84,6 +135,13 @@ func (r *Registry) Connect(serviceName string, cfg ConnectionConfig) error {
 // then applies the matching runtime change under the same lock. save must be a
 // short local persistence operation; no database network calls belong in it.
 func (r *Registry) CommitServiceConfig(oldName, newName string, cfg ConnectionConfig, candidate Connector, active bool, save func() error) error {
+	return r.CommitServiceConfigWithError(oldName, newName, cfg, candidate, active, nil, save)
+}
+
+// CommitServiceConfigWithError persists a service change and applies its
+// matching runtime state while holding the registry lock. connectErr records
+// a failed attempt for an otherwise active service and removes any old pool.
+func (r *Registry) CommitServiceConfigWithError(oldName, newName string, cfg ConnectionConfig, candidate Connector, active bool, connectErr error, save func() error) error {
 	r.mu.Lock()
 	if newName != oldName {
 		if _, exists := r.active[newName]; exists {
@@ -93,6 +151,11 @@ func (r *Registry) CommitServiceConfig(oldName, newName string, cfg ConnectionCo
 			}
 			return fmt.Errorf("service %q is already active", newName)
 		}
+	}
+	if connectErr != nil && candidate != nil {
+		r.mu.Unlock()
+		_ = candidate.Disconnect()
+		return errors.New("candidate connector cannot be supplied with a connection error")
 	}
 	if save != nil {
 		if err := save(); err != nil {
@@ -104,15 +167,30 @@ func (r *Registry) CommitServiceConfig(oldName, newName string, cfg ConnectionCo
 		}
 	}
 
+	r.gen[oldName]++
+	if newName != oldName {
+		r.gen[newName]++
+		delete(r.paused, oldName)
+		delete(r.failed, oldName)
+	}
 	old := r.active[oldName]
 	var dispose Connector
 	switch {
 	case !active:
 		delete(r.active, oldName)
+		delete(r.paused, oldName)
+		delete(r.failed, oldName)
+		dispose = retireEntry(old)
+	case connectErr != nil:
+		delete(r.active, oldName)
+		delete(r.paused, oldName)
+		r.failed[newName] = connectErr.Error()
 		dispose = retireEntry(old)
 	case candidate != nil:
 		delete(r.active, oldName)
 		r.active[newName] = &registryEntry{conn: candidate, config: cfg}
+		delete(r.paused, newName)
+		delete(r.failed, newName)
 		dispose = retireEntry(old)
 	case old != nil:
 		if newName != oldName {
@@ -139,9 +217,19 @@ func (r *Registry) Get(serviceName string) (Connector, error) {
 	defer r.mu.RUnlock()
 	entry, ok := r.active[serviceName]
 	if !ok {
-		return nil, fmt.Errorf("service %q not found (available: %v)", serviceName, r.activeServicesLocked())
+		return nil, r.serviceStateErrorLocked(serviceName)
 	}
 	return entry.conn, nil
+}
+
+func (r *Registry) serviceStateErrorLocked(serviceName string) error {
+	if r.paused[serviceName] {
+		return fmt.Errorf("service %q: %w", serviceName, ErrServicePaused)
+	}
+	if msg, ok := r.failed[serviceName]; ok {
+		return fmt.Errorf("service %q: %w: %s", serviceName, ErrServiceNotConnected, msg)
+	}
+	return fmt.Errorf("service %q not found (available: %v): %w", serviceName, r.activeServicesLocked(), ErrServiceNotFound)
 }
 
 // Acquire returns a connector, its effective config, and a release function.
@@ -151,8 +239,9 @@ func (r *Registry) Acquire(serviceName string) (Connector, ConnectionConfig, fun
 	r.mu.Lock()
 	entry, ok := r.active[serviceName]
 	if !ok {
+		err := r.serviceStateErrorLocked(serviceName)
 		r.mu.Unlock()
-		return nil, ConnectionConfig{}, nil, fmt.Errorf("service %q not found (available: %v)", serviceName, r.ListServices())
+		return nil, ConnectionConfig{}, nil, err
 	}
 	entry.leases++
 	cfg := entry.config
@@ -206,15 +295,83 @@ func (r *Registry) IsConnected(serviceName string) bool {
 	return r.active[serviceName] != nil
 }
 
+// State reports whether a service is connected, paused, or in a failed state.
+func (r *Registry) State(serviceName string) ServiceState {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return ServiceState{
+		Connected: r.active[serviceName] != nil,
+		Paused:    r.paused[serviceName],
+		Error:     r.failed[serviceName],
+	}
+}
+
+// Fail removes an active connection and remembers the latest connection
+// failure. Existing request leases are allowed to finish before the pool is
+// closed.
+func (r *Registry) Fail(serviceName string, err error) {
+	if err == nil {
+		return
+	}
+	r.mu.Lock()
+	r.gen[serviceName]++
+	dispose := r.failLocked(serviceName, err)
+	r.mu.Unlock()
+	if dispose != nil {
+		_ = dispose.Disconnect()
+	}
+}
+
+func (r *Registry) failLocked(serviceName string, err error) Connector {
+	entry := r.active[serviceName]
+	delete(r.active, serviceName)
+	delete(r.paused, serviceName)
+	r.failed[serviceName] = err.Error()
+	return retireEntry(entry)
+}
+
+// Pause disconnects a service and marks it unavailable until it is connected
+// again. Active request leases are allowed to finish.
+func (r *Registry) Pause(serviceName string) {
+	r.mu.Lock()
+	r.gen[serviceName]++
+	entry := r.active[serviceName]
+	delete(r.active, serviceName)
+	delete(r.failed, serviceName)
+	r.paused[serviceName] = true
+	dispose := retireEntry(entry)
+	r.mu.Unlock()
+	if dispose != nil {
+		_ = dispose.Disconnect()
+	}
+}
+
+// Failures returns a copy of remembered connection errors for health reporting.
+func (r *Registry) Failures() map[string]string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	copy := make(map[string]string, len(r.failed))
+	for name, message := range r.failed {
+		copy[name] = message
+	}
+	return copy
+}
+
 // Disconnect removes a connector. Leased requests are allowed to finish.
 func (r *Registry) Disconnect(serviceName string) error {
 	r.mu.Lock()
 	entry, ok := r.active[serviceName]
 	if !ok {
+		r.gen[serviceName]++
+		delete(r.paused, serviceName)
+		delete(r.failed, serviceName)
 		r.mu.Unlock()
 		return fmt.Errorf("service %q not found", serviceName)
 	}
+	r.gen[serviceName]++
 	delete(r.active, serviceName)
+	delete(r.paused, serviceName)
+	delete(r.failed, serviceName)
 	dispose := retireEntry(entry)
 	r.mu.Unlock()
 	if dispose != nil {
@@ -227,11 +384,20 @@ func (r *Registry) Disconnect(serviceName string) error {
 func (r *Registry) CloseAll() {
 	r.mu.Lock()
 	var dispose []Connector
+	for name := range r.gen {
+		r.gen[name]++
+	}
 	for name, entry := range r.active {
 		delete(r.active, name)
 		if conn := retireEntry(entry); conn != nil {
 			dispose = append(dispose, conn)
 		}
+	}
+	for name := range r.paused {
+		delete(r.paused, name)
+	}
+	for name := range r.failed {
+		delete(r.failed, name)
 	}
 	r.mu.Unlock()
 	for _, conn := range dispose {
@@ -366,7 +532,17 @@ func (r *Registry) Rename(oldName, newName string) (bool, error) {
 	if _, exists := r.active[newName]; exists {
 		return false, fmt.Errorf("service %q is already active", newName)
 	}
+	r.gen[oldName]++
+	r.gen[newName]++
 	delete(r.active, oldName)
 	r.active[newName] = entry
+	if r.paused[oldName] {
+		delete(r.paused, oldName)
+		r.paused[newName] = true
+	}
+	if message, ok := r.failed[oldName]; ok {
+		delete(r.failed, oldName)
+		r.failed[newName] = message
+	}
 	return true, nil
 }

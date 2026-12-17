@@ -163,7 +163,7 @@ func (s *MCPServer) authorizeObject(ctx context.Context, serviceName, name, comp
 		svc, err := s.store.GetServiceByName(ctx, serviceName)
 		if err != nil || !svc.IsActive {
 			s.setPolicyDenial(ctx, "service_unavailable")
-			result, _ := toolError("%s", s.serviceUnavailable(ctx, serviceName))
+			result, _ := toolError("%s", s.serviceUnavailable(ctx, serviceName, connector.ErrServiceNotFound))
 			return "", result
 		}
 		driver, schema = svc.Driver, svc.Schema
@@ -257,10 +257,18 @@ func (s *MCPServer) serviceHint(ctx context.Context) string {
 	return " Available services: [" + strings.Join(names, " ") + "]"
 }
 
-// serviceUnavailable avoids exposing registry errors, which include every
-// active connector name regardless of the caller's role.
-func (s *MCPServer) serviceUnavailable(ctx context.Context, serviceName string) string {
-	return fmt.Sprintf("Service %q is unavailable.%s", serviceName, s.serviceHint(ctx))
+// serviceUnavailable explains why the registry has no connection for
+// serviceName. The registry error is not echoed: it lists every connected
+// service and can carry driver errors naming internal hosts.
+func (s *MCPServer) serviceUnavailable(ctx context.Context, serviceName string, err error) string {
+	switch {
+	case errors.Is(err, connector.ErrServicePaused):
+		return fmt.Sprintf("Service %q is paused, so its tools are unavailable until an admin resumes it.%s", serviceName, s.serviceHint(ctx))
+	case errors.Is(err, connector.ErrServiceNotConnected):
+		return fmt.Sprintf("Service %q is not connected to its database right now.%s", serviceName, s.serviceHint(ctx))
+	default:
+		return fmt.Sprintf("Service %q not found.%s", serviceName, s.serviceHint(ctx))
+	}
 }
 
 // writableService loads the service configuration for serviceName and
