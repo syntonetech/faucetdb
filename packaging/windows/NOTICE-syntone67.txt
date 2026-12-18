@@ -1,0 +1,1 @@
+Faucet v0.1.15-syntone.6.7-rc1 is based on github.com/faucetdb/faucet and retains the upstream module path and MIT license. This SyntoneTech-maintained candidate includes additional RBAC, business-knowledge, security, and administration changes. See CHANGELOG.md and THIRD-PARTY-NOTICES.md for details.

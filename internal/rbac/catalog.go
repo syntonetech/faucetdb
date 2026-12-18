@@ -1,14 +1,14 @@
 package rbac
 
-// Permission Catalog is a business-facing description of the existing RBAC
-// vocabulary. It does not participate in authorization: every grant below is
-// still evaluated by the unchanged component and verb matcher in rbac.go.
-// Keeping this catalog in code avoids introducing database state that could
-// accidentally grant permissions when catalog metadata is missing.
+// Permission Catalog is a business-facing description of RBAC rules and
+// Faucet-level capabilities. Database permissions use the existing component
+// and verb matcher; knowledge permissions use an explicit permission_id field
+// so historical wildcard rules cannot grant new knowledge operations.
 
 type CatalogRule struct {
-	Component string `json:"component"`
-	VerbMask  int    `json:"verb_mask"`
+	Component    string `json:"component"`
+	VerbMask     int    `json:"verb_mask"`
+	PermissionID string `json:"permission_id,omitempty"`
 }
 
 type PermissionDefinition struct {
@@ -23,6 +23,7 @@ type PermissionDefinition struct {
 	Rules         []CatalogRule `json:"rules"`
 	Grantable     bool          `json:"grantable"`
 	Derived       bool          `json:"derived"`
+	ObjectScoped  bool          `json:"object_scoped"`
 	MCPTools      []string      `json:"mcp_tools"`
 	Risk          string        `json:"risk,omitempty"`
 }
@@ -64,6 +65,23 @@ func PermissionCatalog() []PermissionDefinition {
 			Rules: []CatalogRule{{Component: "_knowledge", VerbMask: 1}, {Component: "_knowledge/*", VerbMask: 1}, {Component: "_schema/*", VerbMask: 1}}, Grantable: true,
 			MCPTools: []string{"faucet_search_knowledge", "faucet_get_knowledge"},
 		},
+		knowledgeCapability("knowledge.read_unpublished", "查看未发布知识", "Read unpublished knowledge", "允许查看当前数据源和对象范围内未审核或已撤销的知识。受限知识和管理员专属知识仍只对管理员开放。", "Allows reading unreviewed or revoked knowledge within the selected data source and object scope. Restricted and administrator-only knowledge remains administrator-only.", "knowledge_read"),
+		knowledgeCapability("knowledge.create", "新增知识", "Create knowledge", "允许在获准的数据源及对象范围内新增待审核知识。该权限不包含发布。", "Allows creating knowledge in the granted data-source and object scope. New items remain pending review; this does not grant publishing.", "knowledge_write"),
+		knowledgeCapability("knowledge.update", "修订知识", "Update knowledge", "允许修订获准范围内的知识；修改后按现有生命周期重新进入审核。", "Allows revising knowledge within the granted scope. Edits follow the existing review lifecycle.", "knowledge_write"),
+		knowledgeCapability("knowledge.import", "批量导入知识", "Import knowledge", "允许预检并原子执行授权范围内的知识导入和增量更新；不包含发布。", "Allows previewing and atomically applying imports and incremental updates within the granted scope; publishing is separate.", "knowledge_write"),
+		{
+			ID: KnowledgeKeyNamespacePermissionID, NameZH: "查看全服务自然键冲突元数据", NameEN: "View service-wide natural-key conflict metadata",
+			DescriptionZH: "必须与新增、修订或导入权限同时授予，才能访问全服务自然键命名空间并分辨键冲突。不会授予知识内容读取或对象修改权限。",
+			DescriptionEN: "Must be granted alongside create, update, or import to inspect the service-wide natural-key namespace and distinguish key conflicts. It does not grant knowledge-content reads or object-scope write access.",
+			Category:      "knowledge", ServiceScope: "one exact data source; entire natural-key namespace", Operations: []string{"knowledge namespace metadata"},
+			Rules: []CatalogRule{{Component: "_knowledge/*", VerbMask: 0, PermissionID: KnowledgeKeyNamespacePermissionID}}, Grantable: true,
+			ObjectScoped: false, MCPTools: []string{},
+		},
+		knowledgeCapability("knowledge.export", "导出知识", "Export knowledge", "允许分页导出授权范围内可读取的知识。", "Allows paginated export of knowledge readable within the granted scope.", "knowledge_manage"),
+		knowledgeCapability("knowledge.publish", "审核发布知识", "Review and publish knowledge", "允许审核并发布授权范围内的知识。审核人及时间由 Faucet 记录。", "Allows reviewing and publishing knowledge within the granted scope. Faucet records the reviewer and time.", "knowledge_publish"),
+		knowledgeCapability("knowledge.revoke", "撤销知识发布", "Revoke knowledge publication", "允许撤销授权范围内知识的发布状态。", "Allows revoking publication of knowledge within the granted scope.", "knowledge_publish"),
+		knowledgeCapability("knowledge.delete", "删除知识", "Delete knowledge", "允许将授权范围内的知识退役；删除操作保留历史记录。", "Allows retiring knowledge within the granted scope; history is retained.", "knowledge_manage"),
+		knowledgeCapability("knowledge.audit", "查看知识维护审计", "View knowledge audit", "允许查看授权范围内的知识维护历史。审计内容不会包含凭据。", "Allows viewing knowledge-maintenance history within the granted scope. Audit data excludes credentials.", "knowledge_manage"),
 		{
 			ID: "data.insert", NameZH: "新增数据", NameEN: "Insert data",
 			DescriptionZH: "允许向所选数据源的任意单个表路径插入记录。",
@@ -134,4 +152,15 @@ func PermissionCatalog() []PermissionDefinition {
 		}
 	}
 	return items
+}
+
+func knowledgeCapability(id, nameZH, nameEN, descriptionZH, descriptionEN, category string) PermissionDefinition {
+	return PermissionDefinition{
+		ID: id, NameZH: nameZH, NameEN: nameEN,
+		DescriptionZH: descriptionZH, DescriptionEN: descriptionEN,
+		Category: category, ServiceScope: "one exact data source and selected knowledge-object scope",
+		Operations: []string{"knowledge capability"},
+		Rules:      []CatalogRule{{Component: "_knowledge/*", VerbMask: 0, PermissionID: id}},
+		Grantable:  true, ObjectScoped: true, MCPTools: []string{},
+	}
 }

@@ -142,7 +142,59 @@ func (s *Store) migrate() error {
 	if err := s.migrateSystemDeletionAuditV10(); err != nil {
 		return err
 	}
-	return s.migrateRBACAuditV11()
+	if err := s.migrateRBACAuditV11(); err != nil {
+		return err
+	}
+	return s.migrateKnowledgeRBACV12()
+}
+
+// migrateKnowledgeRBACV12 adds an explicit permission namespace for knowledge
+// operations. Existing role_access rows receive an empty permission_id and
+// therefore retain their old database-only meaning.
+func (s *Store) migrateKnowledgeRBACV12() error {
+	tx, err := s.db.Beginx()
+	if err != nil {
+		return fmt.Errorf("begin v12 migration: %w", err)
+	}
+	defer tx.Rollback()
+	statements := []string{
+		`ALTER TABLE role_access ADD COLUMN permission_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE business_knowledge ADD COLUMN reviewer_type TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE business_knowledge ADD COLUMN reviewer_api_key_id INTEGER`,
+		`ALTER TABLE business_knowledge ADD COLUMN reviewer_role_id INTEGER`,
+		`ALTER TABLE business_knowledge_audit ADD COLUMN actor_type TEXT NOT NULL DEFAULT 'admin'`,
+		`ALTER TABLE business_knowledge_audit ADD COLUMN actor_api_key_id INTEGER`,
+		`ALTER TABLE business_knowledge_audit ADD COLUMN actor_role_id INTEGER`,
+		`ALTER TABLE business_knowledge_audit ADD COLUMN actor_key_prefix TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE business_knowledge_audit ADD COLUMN actor_role_name TEXT NOT NULL DEFAULT ''`,
+		`CREATE TABLE IF NOT EXISTS business_knowledge_key_plans (
+			plan_token TEXT PRIMARY KEY,
+			service_id INTEGER NOT NULL REFERENCES services(id) ON DELETE CASCADE,
+			actor_api_key_id INTEGER NOT NULL,
+			actor_role_id INTEGER NOT NULL,
+			plan_type TEXT NOT NULL CHECK(plan_type IN ('import','review')),
+			file_sha256 TEXT NOT NULL DEFAULT '',
+			plan_json TEXT NOT NULL,
+			expires_at DATETIME NOT NULL,
+			used_at DATETIME
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_business_knowledge_key_plans_expiry ON business_knowledge_key_plans(expires_at)`,
+	}
+	for _, statement := range statements {
+		if _, err := tx.Exec(statement); err != nil {
+			if strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+				continue
+			}
+			return fmt.Errorf("v12 migration failed: %w\nSQL: %s", err, statement)
+		}
+	}
+	if _, err := tx.Exec(`UPDATE business_knowledge SET reviewer_type='admin' WHERE reviewer_type='' AND reviewer_admin_id IS NOT NULL`); err != nil {
+		return fmt.Errorf("v12 migration failed to preserve legacy review actors: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit v12 migration: %w", err)
+	}
+	return nil
 }
 
 // migrateRBACAuditV11 adds optimistic role revisions in a side table so an

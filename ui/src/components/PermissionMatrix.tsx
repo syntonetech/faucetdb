@@ -2,40 +2,9 @@ import { useMemo, useState } from 'preact/hooks';
 import type { ServiceRecord } from './ConnectionForm';
 import { Input } from './ui';
 import { useI18n } from '../i18n/provider';
+import { grants, isExactCatalogRule, permissionCoverage, rewriteRules } from '../lib/permission-matrix';
+import type { CatalogRule, CatalogRoleAccess, PermissionDefinition } from '../lib/permission-matrix';
 
-export interface CatalogRule {
-  component: string;
-  verb_mask: number;
-}
-
-export interface PermissionDefinition {
-  id: string;
-  name_zh: string;
-  name_en: string;
-  description_zh: string;
-  description_en: string;
-  category: string;
-  service_scope: string;
-  operations: string[];
-  rules: CatalogRule[];
-  grantable: boolean;
-  derived: boolean;
-  mcp_tools?: string[] | null;
-  risk?: string;
-}
-
-export interface CatalogRoleAccess {
-  id?: number;
-  role_id?: number;
-  service_name: string;
-  component: string;
-  verb_mask: number;
-  requestor_mask?: number;
-  filters?: { name: string; operator: string; value: string }[];
-  filter_op?: string;
-}
-
-const API_REQUESTOR = 1;
 const VERBS = [
   { bit: 1, name: 'GET' },
   { bit: 2, name: 'POST' },
@@ -48,76 +17,10 @@ function verbNames(mask: number): string {
   return VERBS.filter((verb) => mask & verb.bit).map((verb) => verb.name).join(', ') || String(mask);
 }
 
-function matchService(pattern: string, service: string): boolean {
-  const p = pattern.trim();
-  return !p || p === '*' || (p.endsWith('*') ? service.startsWith(p.slice(0, -1)) : p === service);
-}
-
-function matchComponent(pattern: string, component: string): boolean {
-  const p = pattern.trim().replace(/^\/+|\/+$/g, '');
-  if (!p || p === '*' || p === component) return true;
-  if (p.endsWith('*')) {
-    const prefix = p.slice(0, -1);
-    if (component.startsWith(prefix)) return true;
-    return prefix.endsWith('/') && prefix.slice(0, -1) === component;
-  }
-  if (!p.includes('/')) {
-    const i = component.indexOf('/');
-    return i >= 0 && component.slice(i + 1) === p;
-  }
-  return false;
-}
-
-function permissionCoverage(access: CatalogRoleAccess[], service: string, permission: PermissionDefinition): 'none' | 'partial' | 'complete' {
-  if (permission.derived) return access.some((rule) => matchService(rule.service_name, service) && (rule.verb_mask & 31) !== 0) ? 'complete' : 'none';
-  if (permission.rules.length === 0) return 'none';
-  let covered = 0;
-  for (const required of permission.rules) {
-    // Each RBAC decision checks one HTTP verb at a time, so separate rules
-    // with the same service/component combine to cover the mapped operations.
-    const mask = access.filter((rule) => matchService(rule.service_name, service) && matchComponent(rule.component, required.component))
-      .reduce((combined, rule) => combined | rule.verb_mask, 0);
-    if ((mask & required.verb_mask) === required.verb_mask) covered++;
-    else if ((mask & required.verb_mask) !== 0) covered += 0.5;
-  }
-  if (covered === permission.rules.length) return 'complete';
-  return covered > 0 ? 'partial' : 'none';
-}
-
-function grants(access: CatalogRoleAccess[], service: string, permission: PermissionDefinition): boolean {
-  return permissionCoverage(access, service, permission) === 'complete';
-}
-
-function isExactCatalogRule(rule: CatalogRoleAccess, services: ServiceRecord[], catalog: PermissionDefinition[]): boolean {
-  if (!services.some((service) => service.name === rule.service_name)) return false;
-  if ((rule.requestor_mask ?? API_REQUESTOR) !== API_REQUESTOR || (rule.filters || []).length > 0 || (rule.filter_op || 'AND') !== 'AND') return false;
-  return catalog.some((permission) => permission.grantable && permission.rules.some((mapping) =>
-    mapping.component === rule.component && mapping.verb_mask === rule.verb_mask,
-  ));
-}
-
-function rewriteRules(access: CatalogRoleAccess[], services: ServiceRecord[], catalog: PermissionDefinition[], selected: Set<string>): CatalogRoleAccess[] {
-  const output = access.filter((rule) => !isExactCatalogRule(rule, services, catalog));
-  const seen = new Set<string>();
-  for (const service of services) {
-    for (const permission of catalog) {
-      if (!permission.grantable || !selected.has(`${service.name}\0${permission.id}`)) continue;
-      for (const rule of permission.rules) {
-        const signature = `${service.name}\0${rule.component}\0${rule.verb_mask}`;
-        if (seen.has(signature)) continue;
-        seen.add(signature);
-        output.push({
-          service_name: service.name,
-          component: rule.component,
-          verb_mask: rule.verb_mask,
-          requestor_mask: API_REQUESTOR,
-          filters: [],
-          filter_op: 'AND',
-        });
-      }
-    }
-  }
-  return output;
+function describeCatalogRule(rule: CatalogRule): string {
+  return rule.permission_id
+    ? `${rule.component} · permission_id=${rule.permission_id}`
+    : `${rule.component} · ${verbNames(rule.verb_mask)}`;
 }
 
 function permissionName(permission: PermissionDefinition, locale: string): string {
@@ -197,7 +100,7 @@ export function PermissionMatrix({ services, catalog, access, onChange }: {
                         <div class="absolute z-20 mt-1 max-w-sm rounded border border-line-strong bg-panel p-3 text-xs text-fg shadow-lg">
                           <p>{locale === 'zh-CN' ? permission.description_zh : permission.description_en}</p>
                           {permission.operations.length > 0 && <p class="mt-1 text-fg-muted">{t('roles.permissionOperations')}: {permission.operations.join(', ')}</p>}
-                          {permission.rules.length > 0 && <div class="mt-1"><p class="text-fg-muted">{t('roles.permissionRawRules')}:</p>{permission.rules.map((rule) => <code key={`${rule.component}-${rule.verb_mask}`} class="block font-mono">{rule.component} · {verbNames(rule.verb_mask)}</code>)}</div>}
+                          {permission.rules.length > 0 && <div class="mt-1"><p class="text-fg-muted">{t('roles.permissionRawRules')}:</p>{permission.rules.map((rule) => <code key={`${rule.component}-${rule.verb_mask}-${rule.permission_id || ''}`} class="block font-mono">{describeCatalogRule(rule)}</code>)}</div>}
                           {(permission.mcp_tools ?? []).length > 0 && <p class="mt-1 text-fg-muted">{t('roles.permissionMCPTools')}: {(permission.mcp_tools ?? []).join(', ')}</p>}
                           {permission.risk === 'high' && <p class="mt-1 text-warn">{t('roles.permissionHighRisk')}</p>}
                         </div>
@@ -253,7 +156,7 @@ export function PermissionMatrix({ services, catalog, access, onChange }: {
       {customRules.length > 0 && <details class="rounded-[8px] border border-line px-3 py-2">
         <summary class="cursor-pointer text-sm font-medium text-fg">{t('roles.permissionCustomRules', { count: customRules.length })}</summary>
         <ul class="mt-2 flex flex-col gap-1">
-          {customRules.map((rule, index) => <li key={`custom-${index}`}><code class="break-all font-mono text-xs text-fg-muted">{rule.service_name} / {rule.component} · {verbNames(rule.verb_mask)}</code></li>)}
+          {customRules.map((rule, index) => <li key={`custom-${index}`}><code class="break-all font-mono text-xs text-fg-muted">{rule.service_name} / {rule.component} · {rule.permission_id ? `permission_id=${rule.permission_id}` : verbNames(rule.verb_mask)}</code></li>)}
         </ul>
       </details>}
     </section>

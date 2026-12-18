@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,7 +26,12 @@ func (s *MCPServer) handleSearchKnowledge(ctx context.Context, request mcp.CallT
 	if err != nil || strings.TrimSpace(term) == "" || len([]rune(term)) > 256 {
 		return toolError("query must contain between 1 and 256 characters")
 	}
-	if denied := s.authorize(ctx, serviceName, "_knowledge", model.VerbGet); denied != nil {
+	includeUnpublished := optionalBool(request, "include_unpublished", false)
+	if includeUnpublished {
+		if !s.hasKnowledgeCapability(ctx, serviceName, "knowledge.read_unpublished") {
+			return toolError("Forbidden: knowledge.read_unpublished is required")
+		}
+	} else if denied := s.authorize(ctx, serviceName, "_knowledge", model.VerbGet); denied != nil {
 		return denied, nil
 	}
 	service, err := s.store.GetServiceByName(ctx, serviceName)
@@ -36,7 +42,10 @@ func (s *MCPServer) handleSearchKnowledge(ctx context.Context, request mcp.CallT
 	if kind != "" && !strings.Contains("ABCDE", kind) {
 		return toolError("kind must be A, B, C, D, or E")
 	}
-	f := knowledge.ListFilter{Kind: kind, State: "current", ReviewStatus: "verified", Locale: optionalString(request, "locale"), Query: term, Limit: 10_000}
+	f := knowledge.ListFilter{Kind: kind, State: "current", Locale: optionalString(request, "locale"), Query: term, Limit: 10_000}
+	if !includeUnpublished {
+		f.ReviewStatus = "verified"
+	}
 	items, _, err := s.store.ListKnowledge(ctx, service.ID, f)
 	if err != nil {
 		return toolError("Failed to search business knowledge")
@@ -50,7 +59,15 @@ func (s *MCPServer) handleSearchKnowledge(ctx context.Context, request mcp.CallT
 	}
 	rankedItems := make([]ranked, 0, len(items))
 	for _, item := range items {
-		if item.Exposure != "available" || !knowledgeCurrent(item, time.Now().UTC()) || !s.knowledgeRecordAllowed(ctx, serviceName, item) {
+		if item.Exposure != "available" || !knowledgeCurrent(item, time.Now().UTC()) {
+			continue
+		}
+		published := item.ReviewStatus == "verified" && item.State == "current"
+		if published {
+			if !s.knowledge.KnowledgeReadAllowed(ctx, serviceName, item, false) {
+				continue
+			}
+		} else if !includeUnpublished || !s.knowledge.KnowledgeReadAllowed(ctx, serviceName, item, true) {
 			continue
 		}
 		if queryObject != "" && !recordTargetsObject(item, queryObject) {
@@ -121,7 +138,12 @@ func (s *MCPServer) handleGetKnowledge(ctx context.Context, request mcp.CallTool
 	if id <= 0 {
 		return toolError("id must be a positive knowledge item ID")
 	}
-	if denied := s.authorize(ctx, serviceName, "_knowledge", model.VerbGet); denied != nil {
+	includeUnpublished := optionalBool(request, "include_unpublished", false)
+	if includeUnpublished {
+		if !s.hasKnowledgeCapability(ctx, serviceName, "knowledge.read_unpublished") {
+			return toolError("Forbidden: knowledge.read_unpublished is required")
+		}
+	} else if denied := s.authorize(ctx, serviceName, "_knowledge", model.VerbGet); denied != nil {
 		return denied, nil
 	}
 	service, err := s.store.GetServiceByName(ctx, serviceName)
@@ -129,7 +151,15 @@ func (s *MCPServer) handleGetKnowledge(ctx context.Context, request mcp.CallTool
 		return toolError("Knowledge item not found")
 	}
 	item, err := s.store.GetKnowledge(ctx, service.ID, int64(id))
-	if err != nil || item.ReviewStatus != "verified" || item.State != "current" || item.Exposure != "available" || !knowledgeCurrent(*item, time.Now().UTC()) || !s.knowledgeRecordAllowed(ctx, serviceName, *item) {
+	if err != nil || item.Exposure != "available" || !knowledgeCurrent(*item, time.Now().UTC()) {
+		return toolError("Knowledge item not found")
+	}
+	published := item.ReviewStatus == "verified" && item.State == "current"
+	if published {
+		if !s.knowledge.KnowledgeReadAllowed(ctx, serviceName, *item, false) {
+			return toolError("Knowledge item not found")
+		}
+	} else if !includeUnpublished || !s.knowledge.KnowledgeReadAllowed(ctx, serviceName, *item, true) {
 		return toolError("Knowledge item not found")
 	}
 	includeArtifact := optionalBool(request, "include_artifact", false)
@@ -166,40 +196,25 @@ func knowledgeCurrent(item knowledge.Record, now time.Time) bool {
 }
 
 func (s *MCPServer) knowledgeRecordAllowed(ctx context.Context, service string, item knowledge.Record) bool {
-	p := rbac.PrincipalFromContext(ctx)
-	if p == nil {
+	return s.knowledge.KnowledgeReadAllowed(ctx, service, item, false)
+}
+
+func (s *MCPServer) hasKnowledgeCapability(ctx context.Context, service, permission string) bool {
+	principal := rbac.PrincipalFromContext(ctx)
+	if principal != nil && principal.IsAdmin {
+		return true
+	}
+	role, err := s.enforcer.Role(ctx, principal)
+	if err != nil {
 		return false
 	}
-	if !p.IsAdmin && item.Exposure != "available" {
-		return false
-	}
-	if !p.IsAdmin && item.Sensitivity == "restricted" {
-		return false
-	}
-	if item.Kind == "E" && len(item.Targets) == 0 {
-		return p.IsAdmin
-	}
-	for _, target := range item.Targets {
-		if target.ObjectName == "" {
-			return false
-		}
-		knowledgeComponent := "_knowledge/" + target.ObjectName
-		schemaComponent := "_schema/" + target.ObjectName
-		// RBAC components are slash-delimited and normalize to two segments.
-		// A database object containing a slash would otherwise be checked as
-		// only its prefix (for example, users/secret as users). Fail closed
-		// for MCP exposure when an object cannot be represented unambiguously.
-		if rbac.NormalizeComponent(knowledgeComponent) != knowledgeComponent || rbac.NormalizeComponent(schemaComponent) != schemaComponent {
-			return false
-		}
-		if s.authorize(ctx, service, knowledgeComponent, model.VerbGet) != nil {
-			return false
-		}
-		if s.authorize(ctx, service, schemaComponent, model.VerbGet) != nil {
-			return false
+	for _, rule := range role.Access {
+		component := strings.Trim(strings.TrimSpace(rule.Component), "/")
+		if rule.PermissionID == permission && rule.VerbMask == 0 && rule.ServiceName == service && (component == "" || component == "*" || component == "_knowledge" || strings.HasPrefix(component, "_knowledge/")) {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 func parseBusinessContextMode(request mcp.CallToolRequest) (string, error) {
@@ -363,13 +378,24 @@ func knowledgeScore(query string, item knowledge.Record) (int, []string) {
 		score = max(score, 400)
 		fields = append(fields, "description")
 	}
-	payload, _ := json.Marshal(item.Payload)
+	payload, _ := json.Marshal(safeSearchPayload(item.Payload))
 	payloadText := strings.ToLower(string(payload))
 	if strings.Contains(payloadText, q) {
 		score = max(score, 400)
 		fields = append(fields, "business_content")
 	}
 	return score, uniqueStrings(fields)
+}
+
+func safeSearchPayload(payload map[string]any) map[string]any {
+	visible := make(map[string]any, len(payload))
+	for key, value := range payload {
+		if key == "sql_text" || key == "parameters" {
+			continue
+		}
+		visible[key] = value
+	}
+	return visible
 }
 
 func targetRank(item knowledge.Record) int {
@@ -391,6 +417,9 @@ func knowledgeIDArgument(request mcp.CallToolRequest) (int64, error) {
 	raw := request.GetArguments()["id"]
 	switch value := raw.(type) {
 	case float64:
+		if math.IsNaN(value) || math.IsInf(value, 0) || math.Trunc(value) != value || value > math.MaxInt64 || value < math.MinInt64 {
+			return 0, fmt.Errorf("invalid id")
+		}
 		return int64(value), nil
 	case int:
 		return int64(value), nil

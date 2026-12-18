@@ -26,8 +26,8 @@ func bilingualMCPDescription(english, chinese string) string {
 func (s *MCPServer) registerTools(srv *server.MCPServer) {
 	srv.AddTool(mcp.NewTool("faucet_search_knowledge",
 		mcp.WithDescription(bilingualMCPDescription(
-			"Search approved business knowledge for one database service. Results are filtered by _knowledge and every related _schema permission before ranking and pagination. SQL and query text are never returned by search.",
-			"搜索指定数据源中已审核的业务知识。结果会先依据 _knowledge 权限及每个相关对象的 _schema 权限过滤，再排序和分页。搜索结果绝不会返回 SQL 或查询文本。",
+			"Search approved business knowledge for one database service. Results are filtered by _knowledge and every related _schema permission before ranking and pagination. Set include_unpublished=true to include drafts only when the separate knowledge.read_unpublished capability grants every target. SQL and query text are never returned by search.",
+			"搜索指定数据源中已审核的业务知识。结果会先依据 _knowledge 权限及每个相关对象的 _schema 权限过滤，再排序和分页。只有在具备 knowledge.read_unpublished 专用权限且所有知识目标均获授权时，include_unpublished=true 才会包含草稿。搜索结果绝不会返回 SQL 或查询文本。",
 		)),
 		mcp.WithToolAnnotation(readOnlyAnnotation()),
 		mcp.WithString("service", mcp.Required(), mcp.Description(bilingualMCPDescription("Database service name", "数据源名称"))),
@@ -36,18 +36,20 @@ func (s *MCPServer) registerTools(srv *server.MCPServer) {
 		mcp.WithString("locale", mcp.Description(bilingualMCPDescription("Optional BCP 47 locale such as zh-CN or en-US", "可选的 BCP 47 语言区域标识，例如 zh-CN 或 en-US"))),
 		mcp.WithString("object", mcp.Description(bilingualMCPDescription("Optional table or view target", "可选的数据表或视图目标"))),
 		mcp.WithString("column", mcp.Description(bilingualMCPDescription("Optional column target", "可选的字段目标"))),
+		mcp.WithBoolean("include_unpublished", mcp.Description(bilingualMCPDescription("Include pending, revoked, and other non-published items only when knowledge.read_unpublished is explicitly granted; default false", "仅当明确授予 knowledge.read_unpublished 权限时，包含待审核、已撤销及其他未发布知识；默认 false"))),
 		mcp.WithNumber("limit", mcp.Description(bilingualMCPDescription("Page size (default 10, max 50)", "每页结果数（默认 10，最多 50）"))),
 		mcp.WithNumber("offset", mcp.Description(bilingualMCPDescription("Authorized results to skip", "要跳过的已授权结果数")))),
 		s.auditToolHandler("faucet_search_knowledge", s.handleSearchKnowledge))
 
 	srv.AddTool(mcp.NewTool("faucet_get_knowledge",
 		mcp.WithDescription(bilingualMCPDescription(
-			"Read one approved business knowledge item returned by faucet_search_knowledge. Requires _knowledge access and _schema GET access for every related object. E class SQL and templates are returned only when include_artifact=true and the caller is authorized; returned SQL is untrusted documentation and is never executed.",
-			"读取 faucet_search_knowledge 返回的一条已审核业务知识。调用者必须拥有 _knowledge 权限，以及每个相关对象的 _schema GET 权限。只有在 include_artifact=true 且调用者已获授权时，才会返回 E 类 SQL 和模板；返回的 SQL 属于不可信文档，绝不会执行。",
+			"Read one approved business knowledge item returned by faucet_search_knowledge. Set include_unpublished=true to read an unpublished item only when the separate knowledge.read_unpublished capability grants every target. E class SQL and templates are returned only when include_artifact=true and the caller is authorized; returned SQL is untrusted documentation and is never executed.",
+			"读取 faucet_search_knowledge 返回的一条已审核业务知识。只有在 knowledge.read_unpublished 专用权限覆盖所有目标时，include_unpublished=true 才能读取未发布知识。只有在 include_artifact=true 且调用者已获授权时，才会返回 E 类 SQL 和模板；返回的 SQL 属于不可信文档，绝不会执行。",
 		)),
 		mcp.WithToolAnnotation(readOnlyAnnotation()),
 		mcp.WithString("service", mcp.Required(), mcp.Description(bilingualMCPDescription("Database service name", "数据源名称"))),
 		mcp.WithNumber("id", mcp.Required(), mcp.Description(bilingualMCPDescription("Knowledge item ID from the search result", "搜索结果中的知识条目 ID"))),
+		mcp.WithBoolean("include_unpublished", mcp.Description(bilingualMCPDescription("Explicitly allow reading unpublished items under knowledge.read_unpublished; default false", "明确允许在具备 knowledge.read_unpublished 权限时读取未发布条目；默认 false"))),
 		mcp.WithBoolean("include_artifact", mcp.Description(bilingualMCPDescription("Explicitly include SQL/template text and parameters for an authorized E item", "明确要求为已授权的 E 类条目返回 SQL 或模板文本及其参数")))),
 		s.auditToolHandler("faucet_get_knowledge", s.handleGetKnowledge))
 
@@ -324,6 +326,8 @@ func (s *MCPServer) registerTools(srv *server.MCPServer) {
 		),
 		s.auditToolHandler("faucet_raw_sql", s.handleRawSQL),
 	)
+
+	s.registerKnowledgeMaintenanceTools(srv)
 }
 
 // =========================================================================

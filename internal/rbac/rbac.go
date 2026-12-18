@@ -49,6 +49,9 @@ type Principal struct {
 	KeyID   int64
 	RoleID  int64
 	IsAdmin bool
+	// TrustedLocal marks the embedded stdio transport, which has local admin
+	// authority but no signed-in administrator account ID.
+	TrustedLocal bool
 	// ResolveCurrentAPIKey is set by the production API-key authenticators.
 	// Hand-built principals used by integrations/tests can continue to carry a
 	// role snapshot, while authenticated API and MCP requests always resolve
@@ -241,6 +244,12 @@ func Allowed(access []model.RoleAccess, service, component string, verb int) boo
 		return false
 	}
 	for _, rule := range access {
+		// Faucet-level capabilities are intentionally outside the generic
+		// service/component/verb namespace. A stored capability can never grant
+		// a database API request, even if a malformed row also has a verb mask.
+		if rule.PermissionID != "" {
+			continue
+		}
 		if rule.VerbMask&verb != verb {
 			continue
 		}
@@ -251,6 +260,65 @@ func Allowed(access []model.RoleAccess, service, component string, verb int) boo
 			continue
 		}
 		return true
+	}
+	return false
+}
+
+// KnowledgePermissionIDs lists the explicit business-knowledge capabilities
+// stored in role_access.permission_id. Unknown IDs fail closed.
+var knowledgePermissionIDs = map[string]struct{}{
+	"knowledge.read_unpublished":      {},
+	"knowledge.create":                {},
+	"knowledge.update":                {},
+	"knowledge.import":                {},
+	KnowledgeKeyNamespacePermissionID: {},
+	"knowledge.export":                {},
+	"knowledge.publish":               {},
+	"knowledge.revoke":                {},
+	"knowledge.delete":                {},
+	"knowledge.audit":                 {},
+}
+
+// KnowledgeKeyNamespacePermissionID grants access to the service-wide
+// natural-key namespace used to resolve create, update, and import conflicts.
+const KnowledgeKeyNamespacePermissionID = "knowledge.key_namespace"
+
+// IsKnowledgePermissionID reports whether permissionID is a recognized
+// business-knowledge capability.
+func IsKnowledgePermissionID(permissionID string) bool {
+	_, ok := knowledgePermissionIDs[permissionID]
+	return ok
+}
+
+// AllowedKnowledge reports whether at least one explicit knowledge capability
+// rule grants permissionID on the scoped component. Legacy RBAC rules,
+// including service/component wildcards, are ignored by design.
+func AllowedKnowledge(access []model.RoleAccess, service, component, permissionID string) bool {
+	if !IsKnowledgePermissionID(permissionID) {
+		return false
+	}
+	for _, rule := range access {
+		// Capability rules are always bound to one exact data-source name.
+		// Prefix and all-service patterns are only for legacy data grants.
+		if rule.PermissionID != permissionID || rule.VerbMask != 0 || rule.ServiceName != service {
+			continue
+		}
+		if !MatchService(rule.ServiceName, service) || !MatchComponent(rule.Component, component) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// AllowedKnowledgeKeyNamespace requires an explicit service-wide rule. An
+// object-scoped knowledge capability must not reveal whether a natural key
+// exists elsewhere in the same service.
+func AllowedKnowledgeKeyNamespace(access []model.RoleAccess, service string) bool {
+	for _, rule := range access {
+		if rule.PermissionID == KnowledgeKeyNamespacePermissionID && rule.VerbMask == 0 && rule.ServiceName == service && rule.Component == "_knowledge/*" {
+			return true
+		}
 	}
 	return false
 }

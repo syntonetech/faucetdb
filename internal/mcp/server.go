@@ -14,6 +14,7 @@ import (
 
 	"github.com/faucetdb/faucet/internal/config"
 	"github.com/faucetdb/faucet/internal/connector"
+	"github.com/faucetdb/faucet/internal/handler"
 	"github.com/faucetdb/faucet/internal/model"
 	"github.com/faucetdb/faucet/internal/query"
 	"github.com/faucetdb/faucet/internal/rbac"
@@ -31,11 +32,12 @@ import (
 // service/component being touched. Admin principals bypass the check; a
 // missing principal is refused.
 type MCPServer struct {
-	registry *connector.Registry
-	store    *config.Store
-	logger   *slog.Logger
-	server   *server.MCPServer
-	enforcer *rbac.Enforcer
+	registry  *connector.Registry
+	store     *config.Store
+	logger    *slog.Logger
+	server    *server.MCPServer
+	enforcer  *rbac.Enforcer
+	knowledge *handler.KnowledgeHandler
 }
 
 // Version is reported to clients in the MCP handshake. The CLI sets it to the
@@ -46,10 +48,11 @@ var Version = "dev"
 // resources. The returned server is ready to serve over stdio or HTTP.
 func NewMCPServer(registry *connector.Registry, store *config.Store, logger *slog.Logger) *MCPServer {
 	s := &MCPServer{
-		registry: registry,
-		store:    store,
-		logger:   logger,
-		enforcer: rbac.NewEnforcer(store),
+		registry:  registry,
+		store:     store,
+		logger:    logger,
+		enforcer:  rbac.NewEnforcer(store),
+		knowledge: handler.NewKnowledgeHandler(store, registry),
 	}
 
 	mcpServer := server.NewMCPServer(
@@ -57,6 +60,7 @@ func NewMCPServer(registry *connector.Registry, store *config.Store, logger *slo
 		Version,
 		server.WithResourceCapabilities(true, false),
 		server.WithToolCapabilities(true),
+		server.WithToolFilter(s.filterKnowledgeMaintenanceTools),
 	)
 
 	// Register tools (query, insert, update, delete, etc.)
@@ -103,7 +107,7 @@ func (s *MCPServer) newStdioServer() *server.StdioServer {
 // stdioAdminContext attaches an admin principal to ctx. It is the context
 // function installed on the stdio transport.
 func stdioAdminContext(ctx context.Context) context.Context {
-	return rbac.WithPrincipal(ctx, &rbac.Principal{Type: rbac.PrincipalAdmin, IsAdmin: true})
+	return rbac.WithPrincipal(ctx, &rbac.Principal{Type: rbac.PrincipalAdmin, IsAdmin: true, TrustedLocal: true})
 }
 
 // HTTPHandler returns an http.Handler implementing the Streamable HTTP MCP

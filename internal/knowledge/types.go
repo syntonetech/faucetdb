@@ -66,7 +66,10 @@ type Record struct {
 	ServiceID         int64      `json:"service_id"`
 	Revision          int64      `json:"revision"`
 	ReviewStatus      string     `json:"review_status"`
+	ReviewerType      string     `json:"reviewer_type,omitempty"`
 	ReviewerAdminID   *int64     `json:"reviewer_admin_id,omitempty"`
+	ReviewerAPIKeyID  *int64     `json:"reviewer_api_key_id,omitempty"`
+	ReviewerRoleID    *int64     `json:"reviewer_role_id,omitempty"`
 	ReviewedAt        *time.Time `json:"reviewed_at,omitempty"`
 	ReviewNote        string     `json:"review_note,omitempty"`
 	State             string     `json:"state"`
@@ -108,13 +111,17 @@ type DuplicateCandidate struct {
 }
 
 type PlanItem struct {
-	Item             ExchangeItem   `json:"item"`
-	Action           string         `json:"action"`
-	ExistingID       int64          `json:"existing_id,omitempty"`
-	ExpectedRevision int64          `json:"expected_revision,omitempty"`
-	ExistingHash     string         `json:"existing_hash,omitempty"`
-	Fingerprints     map[int]string `json:"fingerprints,omitempty"`
-	State            string         `json:"state,omitempty"`
+	Item                ExchangeItem   `json:"item"`
+	Action              string         `json:"action"`
+	ExistingID          int64          `json:"existing_id,omitempty"`
+	ExpectedRevision    int64          `json:"expected_revision,omitempty"`
+	ExistingHash        string         `json:"existing_hash,omitempty"`
+	PreviousKind        string         `json:"previous_kind,omitempty"`
+	PreviousTargets     []Target       `json:"previous_targets,omitempty"`
+	PreviousSensitivity string         `json:"previous_sensitivity,omitempty"`
+	PreviousAdminOnly   bool           `json:"previous_admin_only,omitempty"`
+	Fingerprints        map[int]string `json:"fingerprints,omitempty"`
+	State               string         `json:"state,omitempty"`
 }
 
 type ImportPlan struct {
@@ -134,6 +141,15 @@ type ReviewPlan struct {
 	Action    string           `json:"action"` // approve or revoke
 	IDs       []int64          `json:"ids"`
 	Revisions map[string]int64 `json:"revisions"`
+	Items     []ReviewPlanItem `json:"items,omitempty"`
+}
+
+type ReviewPlanItem struct {
+	ID          int64    `json:"id"`
+	Kind        string   `json:"kind"`
+	Targets     []Target `json:"targets"`
+	Sensitivity string   `json:"sensitivity"`
+	AdminOnly   bool     `json:"admin_only,omitempty"`
 }
 
 type ListFilter struct {

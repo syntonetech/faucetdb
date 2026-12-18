@@ -14,9 +14,48 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	"github.com/faucetdb/faucet/internal/knowledge"
+	"github.com/faucetdb/faucet/internal/model"
 )
 
 var ErrKnowledgeConflict = errors.New("knowledge revision conflict")
+var ErrKnowledgeActorChanged = errors.New("knowledge API key assignment changed")
+var ErrKnowledgeActorInactive = errors.New("knowledge API key or role is inactive")
+var ErrKnowledgeActorUnauthorized = errors.New("knowledge actor is not authorized")
+
+type KnowledgeAuthorization func([]model.RoleAccess) error
+
+// KnowledgeActor is the server-authenticated identity recorded for knowledge
+// changes. API key and role identifiers are snapshots without foreign keys so
+// audit history survives later key or role deletion.
+type KnowledgeActor struct {
+	Type     string
+	AdminID  int64
+	APIKeyID int64
+	RoleID   int64
+}
+
+type KnowledgeAuditEntry struct {
+	ID             int64          `json:"id"`
+	KnowledgeID    *int64         `json:"knowledge_id,omitempty"`
+	ActorType      string         `json:"actor_type"`
+	ActorAdminID   *int64         `json:"actor_admin_id,omitempty"`
+	ActorAPIKeyID  *int64         `json:"actor_api_key_id,omitempty"`
+	ActorRoleID    *int64         `json:"actor_role_id,omitempty"`
+	ActorKeyPrefix string         `json:"actor_key_prefix,omitempty"`
+	ActorRoleName  string         `json:"actor_role_name,omitempty"`
+	Operation      string         `json:"operation"`
+	NaturalKey     string         `json:"natural_key"`
+	OldRevision    *int64         `json:"old_revision,omitempty"`
+	NewRevision    *int64         `json:"new_revision,omitempty"`
+	OldSHA256      string         `json:"old_sha256,omitempty"`
+	NewSHA256      string         `json:"new_sha256,omitempty"`
+	Details        map[string]any `json:"details"`
+	CreatedAt      time.Time      `json:"created_at"`
+}
+
+func adminKnowledgeActor(id int64) KnowledgeActor {
+	return KnowledgeActor{Type: "admin", AdminID: id}
+}
 
 type knowledgeRow struct {
 	ID                int64         `db:"id"`
@@ -33,7 +72,10 @@ type knowledgeRow struct {
 	PayloadJSON       string        `db:"payload_json"`
 	SearchText        string        `db:"search_text"`
 	ReviewStatus      string        `db:"review_status"`
+	ReviewerType      string        `db:"reviewer_type"`
 	ReviewerAdminID   sql.NullInt64 `db:"reviewer_admin_id"`
+	ReviewerAPIKeyID  sql.NullInt64 `db:"reviewer_api_key_id"`
+	ReviewerRoleID    sql.NullInt64 `db:"reviewer_role_id"`
 	ReviewedAt        sql.NullTime  `db:"reviewed_at"`
 	ReviewNote        string        `db:"review_note"`
 	State             string        `db:"state"`
@@ -266,13 +308,22 @@ func knowledgeRecordFromRow(row *knowledgeRow, targets []knowledge.Target) (*kno
 	}
 	record := &knowledge.Record{
 		ID: row.ID, ServiceID: row.ServiceID, Revision: row.Revision, ReviewStatus: row.ReviewStatus,
-		ReviewNote: row.ReviewNote, State: row.State, Exposure: row.Exposure,
+		ReviewerType: row.ReviewerType,
+		ReviewNote:   row.ReviewNote, State: row.State, Exposure: row.Exposure,
 		SchemaFingerprint: row.SchemaFingerprint, ContentSHA256: row.ContentSHA256,
 		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt, ExchangeItem: item,
 	}
 	if row.ReviewerAdminID.Valid {
 		id := row.ReviewerAdminID.Int64
 		record.ReviewerAdminID = &id
+	}
+	if row.ReviewerAPIKeyID.Valid {
+		id := row.ReviewerAPIKeyID.Int64
+		record.ReviewerAPIKeyID = &id
+	}
+	if row.ReviewerRoleID.Valid {
+		id := row.ReviewerRoleID.Int64
+		record.ReviewerRoleID = &id
 	}
 	if row.ReviewedAt.Valid {
 		t := row.ReviewedAt.Time
@@ -282,12 +333,23 @@ func knowledgeRecordFromRow(row *knowledgeRow, targets []knowledge.Target) (*kno
 }
 
 func (s *Store) CreateKnowledge(ctx context.Context, serviceID int64, item knowledge.ExchangeItem, fingerprints map[int]string, actorID int64, approve bool, reviewNote, state string) (*knowledge.Record, error) {
+	return s.CreateKnowledgeForActor(ctx, serviceID, item, fingerprints, adminKnowledgeActor(actorID), approve, reviewNote, state)
+}
+
+func (s *Store) CreateKnowledgeForActor(ctx context.Context, serviceID int64, item knowledge.ExchangeItem, fingerprints map[int]string, actor KnowledgeActor, approve bool, reviewNote, state string) (*knowledge.Record, error) {
+	return s.CreateKnowledgeAuthorized(ctx, serviceID, item, fingerprints, actor, nil, approve, reviewNote, state)
+}
+
+func (s *Store) CreateKnowledgeAuthorized(ctx context.Context, serviceID int64, item knowledge.ExchangeItem, fingerprints map[int]string, actor KnowledgeActor, authorize KnowledgeAuthorization, approve bool, reviewNote, state string) (*knowledge.Record, error) {
 	tx, err := s.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	record, err := insertKnowledgeTx(ctx, tx, serviceID, item, fingerprints, actorID, approve, reviewNote, state)
+	if err := s.authorizeKnowledgeActorTx(ctx, tx, actor, authorize); err != nil {
+		return nil, err
+	}
+	record, err := insertKnowledgeForActorTx(ctx, tx, serviceID, item, fingerprints, actor, approve, reviewNote, state)
 	if err != nil {
 		return nil, err
 	}
@@ -298,11 +360,22 @@ func (s *Store) CreateKnowledge(ctx context.Context, serviceID int64, item knowl
 }
 
 func (s *Store) UpdateKnowledge(ctx context.Context, serviceID, id, revision int64, item knowledge.ExchangeItem, fingerprints map[int]string, actorID int64, approve bool, reviewNote, state string) (*knowledge.Record, error) {
+	return s.UpdateKnowledgeForActor(ctx, serviceID, id, revision, item, fingerprints, adminKnowledgeActor(actorID), approve, reviewNote, state)
+}
+
+func (s *Store) UpdateKnowledgeForActor(ctx context.Context, serviceID, id, revision int64, item knowledge.ExchangeItem, fingerprints map[int]string, actor KnowledgeActor, approve bool, reviewNote, state string) (*knowledge.Record, error) {
+	return s.UpdateKnowledgeAuthorized(ctx, serviceID, id, revision, item, fingerprints, actor, nil, approve, reviewNote, state)
+}
+
+func (s *Store) UpdateKnowledgeAuthorized(ctx context.Context, serviceID, id, revision int64, item knowledge.ExchangeItem, fingerprints map[int]string, actor KnowledgeActor, authorize KnowledgeAuthorization, approve bool, reviewNote, state string) (*knowledge.Record, error) {
 	tx, err := s.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
+	if err := s.authorizeKnowledgeActorTx(ctx, tx, actor, authorize); err != nil {
+		return nil, err
+	}
 	var old knowledgeRow
 	if err := tx.GetContext(ctx, &old, `SELECT * FROM business_knowledge WHERE service_id=? AND id=?`, serviceID, id); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -317,7 +390,7 @@ func (s *Store) UpdateKnowledge(ctx context.Context, serviceID, id, revision int
 	if err != nil {
 		return nil, err
 	}
-	status, reviewer, reviewed := reviewFields(actorID, approve)
+	status, reviewer, reviewerType, reviewerKeyID, reviewerRoleID, reviewed := reviewFields(actor, approve)
 	if state == "" {
 		state = "current"
 	}
@@ -338,8 +411,8 @@ func (s *Store) UpdateKnowledge(ctx context.Context, serviceID, id, revision int
 	if err != nil {
 		return nil, err
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE business_knowledge SET natural_key=?, kind=?, locale=?, title=?, description=?, aliases_json=?, sensitivity=?, source_json=?, payload_schema_version=?, payload_json=?, search_text=?, review_status=?, reviewer_admin_id=?, reviewed_at=?, review_note=?, state=?, exposure=?, valid_from=?, valid_to=?, schema_fingerprint=?, revision=revision+1, content_sha256=?, duplicate_sha256=?, updated_at=CURRENT_TIMESTAMP WHERE service_id=? AND id=? AND revision=?`,
-		item.Key, item.Kind, item.Locale, item.Title, item.Description, string(aliases), item.Sensitivity, string(source), item.PayloadSchemaVersion, string(payload), searchText, status, reviewer, reviewed, reviewNote, state, exposure, item.ValidFrom, item.ValidTo, schemaFP, hash, duplicateHash, serviceID, id, revision)
+	res, err := tx.ExecContext(ctx, `UPDATE business_knowledge SET natural_key=?, kind=?, locale=?, title=?, description=?, aliases_json=?, sensitivity=?, source_json=?, payload_schema_version=?, payload_json=?, search_text=?, review_status=?, reviewer_admin_id=?, reviewer_type=?, reviewer_api_key_id=?, reviewer_role_id=?, reviewed_at=?, review_note=?, state=?, exposure=?, valid_from=?, valid_to=?, schema_fingerprint=?, revision=revision+1, content_sha256=?, duplicate_sha256=?, updated_at=CURRENT_TIMESTAMP WHERE service_id=? AND id=? AND revision=?`,
+		item.Key, item.Kind, item.Locale, item.Title, item.Description, string(aliases), item.Sensitivity, string(source), item.PayloadSchemaVersion, string(payload), searchText, status, reviewer, reviewerType, reviewerKeyID, reviewerRoleID, reviewed, reviewNote, state, exposure, item.ValidFrom, item.ValidTo, schemaFP, hash, duplicateHash, serviceID, id, revision)
 	if err != nil {
 		return nil, err
 	}
@@ -356,7 +429,7 @@ func (s *Store) UpdateKnowledge(ctx context.Context, serviceID, id, revision int
 	if err := insertTargetsTx(ctx, tx, id, item.Targets, fingerprints); err != nil {
 		return nil, err
 	}
-	if err := auditKnowledgeTx(ctx, tx, serviceID, id, actorID, "update", item.Key, old.Revision, old.Revision+1, old.ContentSHA256, hash, map[string]any{"targets": len(item.Targets), "approved": approve}); err != nil {
+	if err := auditKnowledgeForActorTx(ctx, tx, serviceID, id, actor, "update", item.Key, old.Revision, old.Revision+1, old.ContentSHA256, hash, map[string]any{"targets": len(item.Targets), "approved": approve}); err != nil {
 		return nil, err
 	}
 	_ = oldRecord
@@ -366,8 +439,54 @@ func (s *Store) UpdateKnowledge(ctx context.Context, serviceID, id, revision int
 	return s.GetKnowledge(ctx, serviceID, id)
 }
 
+func (s *Store) authorizeKnowledgeActorTx(ctx context.Context, tx *sqlx.Tx, actor KnowledgeActor, authorize KnowledgeAuthorization) error {
+	if actor.Type != "api_key" {
+		return nil
+	}
+	if actor.APIKeyID <= 0 || actor.RoleID <= 0 || authorize == nil {
+		return ErrKnowledgeActorUnauthorized
+	}
+	var key struct {
+		RoleID   int64 `db:"role_id"`
+		IsActive bool  `db:"is_active"`
+	}
+	if err := tx.GetContext(ctx, &key, `SELECT role_id,is_active FROM api_keys WHERE id=? AND (expires_at IS NULL OR expires_at>CURRENT_TIMESTAMP)`, actor.APIKeyID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrKnowledgeActorInactive
+		}
+		return err
+	}
+	if !key.IsActive {
+		return ErrKnowledgeActorInactive
+	}
+	if key.RoleID != actor.RoleID {
+		return ErrKnowledgeActorChanged
+	}
+	var role struct {
+		IsActive bool `db:"is_active"`
+	}
+	if err := tx.GetContext(ctx, &role, `SELECT is_active FROM roles WHERE id=?`, actor.RoleID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrKnowledgeActorInactive
+		}
+		return err
+	}
+	if !role.IsActive {
+		return ErrKnowledgeActorInactive
+	}
+	access, err := getRoleAccessTx(ctx, tx, actor.RoleID)
+	if err != nil {
+		return err
+	}
+	return authorize(access)
+}
+
 func insertKnowledgeTx(ctx context.Context, tx *sqlx.Tx, serviceID int64, item knowledge.ExchangeItem, fingerprints map[int]string, actorID int64, approve bool, reviewNote, state string) (*knowledge.Record, error) {
-	status, reviewer, reviewed := reviewFields(actorID, approve)
+	return insertKnowledgeForActorTx(ctx, tx, serviceID, item, fingerprints, adminKnowledgeActor(actorID), approve, reviewNote, state)
+}
+
+func insertKnowledgeForActorTx(ctx context.Context, tx *sqlx.Tx, serviceID int64, item knowledge.ExchangeItem, fingerprints map[int]string, actor KnowledgeActor, approve bool, reviewNote, state string) (*knowledge.Record, error) {
+	status, reviewer, reviewerType, reviewerKeyID, reviewerRoleID, reviewed := reviewFields(actor, approve)
 	if state == "" {
 		state = "current"
 	}
@@ -394,8 +513,8 @@ func insertKnowledgeTx(ctx context.Context, tx *sqlx.Tx, serviceID int64, item k
 	if err != nil {
 		return nil, err
 	}
-	result, err := tx.ExecContext(ctx, `INSERT INTO business_knowledge(service_id,natural_key,kind,locale,title,description,aliases_json,sensitivity,source_json,payload_schema_version,payload_json,search_text,review_status,reviewer_admin_id,reviewed_at,review_note,state,exposure,valid_from,valid_to,schema_fingerprint,revision,content_sha256,duplicate_sha256) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)`,
-		serviceID, item.Key, item.Kind, item.Locale, item.Title, item.Description, string(aliases), item.Sensitivity, string(source), item.PayloadSchemaVersion, string(payload), buildSearchText(item), status, reviewer, reviewed, reviewNote, state, exposureFor(item), item.ValidFrom, item.ValidTo, combinedFingerprint(fingerprints), hash, duplicateHash)
+	result, err := tx.ExecContext(ctx, `INSERT INTO business_knowledge(service_id,natural_key,kind,locale,title,description,aliases_json,sensitivity,source_json,payload_schema_version,payload_json,search_text,review_status,reviewer_admin_id,reviewer_type,reviewer_api_key_id,reviewer_role_id,reviewed_at,review_note,state,exposure,valid_from,valid_to,schema_fingerprint,revision,content_sha256,duplicate_sha256) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)`,
+		serviceID, item.Key, item.Kind, item.Locale, item.Title, item.Description, string(aliases), item.Sensitivity, string(source), item.PayloadSchemaVersion, string(payload), buildSearchText(item), status, reviewer, reviewerType, reviewerKeyID, reviewerRoleID, reviewed, reviewNote, state, exposureFor(item), item.ValidFrom, item.ValidTo, combinedFingerprint(fingerprints), hash, duplicateHash)
 	if err != nil {
 		return nil, err
 	}
@@ -406,7 +525,7 @@ func insertKnowledgeTx(ctx context.Context, tx *sqlx.Tx, serviceID int64, item k
 	if err := insertTargetsTx(ctx, tx, id, item.Targets, fingerprints); err != nil {
 		return nil, err
 	}
-	if err := auditKnowledgeTx(ctx, tx, serviceID, id, actorID, "create", item.Key, 0, 1, "", hash, map[string]any{"targets": len(item.Targets), "approved": approve}); err != nil {
+	if err := auditKnowledgeForActorTx(ctx, tx, serviceID, id, actor, "create", item.Key, 0, 1, "", hash, map[string]any{"targets": len(item.Targets), "approved": approve}); err != nil {
 		return nil, err
 	}
 	return &knowledge.Record{ID: id}, nil
@@ -423,11 +542,22 @@ func insertTargetsTx(ctx context.Context, tx *sqlx.Tx, id int64, targets []knowl
 }
 
 func (s *Store) DeleteKnowledge(ctx context.Context, serviceID, id, revision, actorID int64) error {
+	return s.DeleteKnowledgeForActor(ctx, serviceID, id, revision, adminKnowledgeActor(actorID))
+}
+
+func (s *Store) DeleteKnowledgeForActor(ctx context.Context, serviceID, id, revision int64, actor KnowledgeActor) error {
+	return s.DeleteKnowledgeAuthorized(ctx, serviceID, id, revision, actor, nil)
+}
+
+func (s *Store) DeleteKnowledgeAuthorized(ctx context.Context, serviceID, id, revision int64, actor KnowledgeActor, authorize KnowledgeAuthorization) error {
 	tx, err := s.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err := s.authorizeKnowledgeActorTx(ctx, tx, actor, authorize); err != nil {
+		return err
+	}
 	var row knowledgeRow
 	if err := tx.GetContext(ctx, &row, `SELECT * FROM business_knowledge WHERE service_id=? AND id=?`, serviceID, id); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -438,7 +568,8 @@ func (s *Store) DeleteKnowledge(ctx context.Context, serviceID, id, revision, ac
 	if row.Revision != revision {
 		return ErrKnowledgeConflict
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE business_knowledge SET state='retired',review_status='revoked',reviewer_admin_id=?,reviewed_at=CURRENT_TIMESTAMP,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE service_id=? AND id=? AND revision=?`, actorID, serviceID, id, revision)
+	_, reviewer, reviewerType, reviewerKeyID, reviewerRoleID, reviewed := reviewFields(actor, true)
+	res, err := tx.ExecContext(ctx, `UPDATE business_knowledge SET state='retired',review_status='revoked',reviewer_admin_id=?,reviewer_type=?,reviewer_api_key_id=?,reviewer_role_id=?,reviewed_at=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE service_id=? AND id=? AND revision=?`, reviewer, reviewerType, reviewerKeyID, reviewerRoleID, reviewed, serviceID, id, revision)
 	if err != nil {
 		return err
 	}
@@ -446,7 +577,7 @@ func (s *Store) DeleteKnowledge(ctx context.Context, serviceID, id, revision, ac
 	if changed != 1 {
 		return ErrKnowledgeConflict
 	}
-	if err := auditKnowledgeTx(ctx, tx, serviceID, id, actorID, "delete", row.NaturalKey, revision, revision+1, row.ContentSHA256, row.ContentSHA256, nil); err != nil {
+	if err := auditKnowledgeForActorTx(ctx, tx, serviceID, id, actor, "delete", row.NaturalKey, revision, revision+1, row.ContentSHA256, row.ContentSHA256, nil); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -538,15 +669,61 @@ func (s *Store) ConsumeKnowledgePlan(ctx context.Context, token string, serviceI
 	return nil
 }
 
+func (s *Store) PutKnowledgeKeyPlan(ctx context.Context, token string, serviceID, apiKeyID, roleID int64, planType, fileSHA string, plan any, ttl time.Duration) error {
+	if apiKeyID <= 0 || roleID <= 0 || planType != "import" && planType != "review" {
+		return ErrKnowledgeActorUnauthorized
+	}
+	data, err := json.Marshal(plan)
+	if err != nil {
+		return err
+	}
+	if _, err = s.db.ExecContext(ctx, `DELETE FROM business_knowledge_key_plans WHERE expires_at<=CURRENT_TIMESTAMP OR used_at IS NOT NULL`); err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO business_knowledge_key_plans(plan_token,service_id,actor_api_key_id,actor_role_id,plan_type,file_sha256,plan_json,expires_at) VALUES(?,?,?,?,?,?,?,?)`, hashPlanToken(token), serviceID, apiKeyID, roleID, planType, fileSHA, string(data), time.Now().UTC().Add(ttl))
+	return err
+}
+
+func (s *Store) GetKnowledgeKeyPlan(ctx context.Context, token string, serviceID, apiKeyID, roleID int64, planType string, into any) (string, error) {
+	var row struct {
+		FileSHA  string `db:"file_sha256"`
+		PlanJSON string `db:"plan_json"`
+	}
+	err := s.db.GetContext(ctx, &row, `SELECT file_sha256,plan_json FROM business_knowledge_key_plans WHERE plan_token=? AND service_id=? AND actor_api_key_id=? AND actor_role_id=? AND plan_type=? AND used_at IS NULL AND expires_at>CURRENT_TIMESTAMP`, hashPlanToken(token), serviceID, apiKeyID, roleID, planType)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", ErrNotFound
+		}
+		return "", err
+	}
+	if err := json.Unmarshal([]byte(row.PlanJSON), into); err != nil {
+		return "", err
+	}
+	return row.FileSHA, nil
+}
+
 func (s *Store) ApplyKnowledgeImport(ctx context.Context, token string, serviceID, actorID int64, plan knowledge.ImportPlan, approve bool, reviewNote string) error {
+	return s.ApplyKnowledgeImportAuthorized(ctx, token, serviceID, adminKnowledgeActor(actorID), nil, plan, approve, reviewNote)
+}
+
+func (s *Store) ApplyKnowledgeImportAuthorized(ctx context.Context, token string, serviceID int64, actor KnowledgeActor, authorize KnowledgeAuthorization, plan knowledge.ImportPlan, approve bool, reviewNote string) error {
 	tx, err := s.db.BeginTxx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	tokenHash := hashPlanToken(token)
+	if err := s.authorizeKnowledgeActorTx(ctx, tx, actor, authorize); err != nil {
+		return err
+	}
 	var available int
-	if err := tx.GetContext(ctx, &available, `SELECT 1 FROM business_knowledge_plans WHERE plan_token=? AND service_id=? AND actor_admin_id=? AND plan_type='import' AND used_at IS NULL AND expires_at>CURRENT_TIMESTAMP`, tokenHash, serviceID, actorID); err != nil {
+	var planErr error
+	if actor.Type == "api_key" {
+		planErr = tx.GetContext(ctx, &available, `SELECT 1 FROM business_knowledge_key_plans WHERE plan_token=? AND service_id=? AND actor_api_key_id=? AND actor_role_id=? AND plan_type='import' AND used_at IS NULL AND expires_at>CURRENT_TIMESTAMP`, tokenHash, serviceID, actor.APIKeyID, actor.RoleID)
+	} else {
+		planErr = tx.GetContext(ctx, &available, `SELECT 1 FROM business_knowledge_plans WHERE plan_token=? AND service_id=? AND actor_admin_id=? AND plan_type='import' AND used_at IS NULL AND expires_at>CURRENT_TIMESTAMP`, tokenHash, serviceID, actor.AdminID)
+	}
+	if err := planErr; err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -577,11 +754,11 @@ func (s *Store) ApplyKnowledgeImport(ctx context.Context, token string, serviceI
 	for _, entry := range plan.Items {
 		switch entry.Action {
 		case "create":
-			if _, err := insertKnowledgeTx(ctx, tx, serviceID, entry.Item, entry.Fingerprints, actorID, approve, reviewNote, entry.State); err != nil {
+			if _, err := insertKnowledgeForActorTx(ctx, tx, serviceID, entry.Item, entry.Fingerprints, actor, approve, reviewNote, entry.State); err != nil {
 				return err
 			}
 		case "update":
-			if err := updateKnowledgeTx(ctx, tx, serviceID, entry.ExistingID, entry.ExpectedRevision, entry.Item, entry.Fingerprints, actorID, approve, reviewNote, entry.State); err != nil {
+			if err := updateKnowledgeForActorTx(ctx, tx, serviceID, entry.ExistingID, entry.ExpectedRevision, entry.Item, entry.Fingerprints, actor, approve, reviewNote, entry.State); err != nil {
 				return err
 			}
 		case "unchanged":
@@ -591,7 +768,8 @@ func (s *Store) ApplyKnowledgeImport(ctx context.Context, token string, serviceI
 					return err
 				}
 				if row.ReviewStatus != "verified" {
-					res, err := tx.ExecContext(ctx, `UPDATE business_knowledge SET review_status='verified',reviewer_admin_id=?,reviewed_at=?,review_note=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE service_id=? AND id=? AND revision=?`, actorID, time.Now().UTC(), reviewNote, serviceID, row.ID, entry.ExpectedRevision)
+					_, reviewer, reviewerType, reviewerKeyID, reviewerRoleID, reviewed := reviewFields(actor, true)
+					res, err := tx.ExecContext(ctx, `UPDATE business_knowledge SET review_status='verified',reviewer_admin_id=?,reviewer_type=?,reviewer_api_key_id=?,reviewer_role_id=?,reviewed_at=?,review_note=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE service_id=? AND id=? AND revision=?`, reviewer, reviewerType, reviewerKeyID, reviewerRoleID, reviewed, reviewNote, serviceID, row.ID, entry.ExpectedRevision)
 					if err != nil {
 						return err
 					}
@@ -599,7 +777,7 @@ func (s *Store) ApplyKnowledgeImport(ctx context.Context, token string, serviceI
 					if changed != 1 {
 						return ErrKnowledgeConflict
 					}
-					if err := auditKnowledgeTx(ctx, tx, serviceID, row.ID, actorID, "approve_import", row.NaturalKey, row.Revision, row.Revision+1, row.ContentSHA256, row.ContentSHA256, nil); err != nil {
+					if err := auditKnowledgeForActorTx(ctx, tx, serviceID, row.ID, actor, "approve_import", row.NaturalKey, row.Revision, row.Revision+1, row.ContentSHA256, row.ContentSHA256, nil); err != nil {
 						return err
 					}
 				}
@@ -608,7 +786,12 @@ func (s *Store) ApplyKnowledgeImport(ctx context.Context, token string, serviceI
 			return fmt.Errorf("unknown import plan action %q", entry.Action)
 		}
 	}
-	res, err := tx.ExecContext(ctx, `DELETE FROM business_knowledge_plans WHERE plan_token=? AND service_id=? AND actor_admin_id=? AND plan_type='import' AND used_at IS NULL AND expires_at>CURRENT_TIMESTAMP`, tokenHash, serviceID, actorID)
+	var res sql.Result
+	if actor.Type == "api_key" {
+		res, err = tx.ExecContext(ctx, `DELETE FROM business_knowledge_key_plans WHERE plan_token=? AND service_id=? AND actor_api_key_id=? AND actor_role_id=? AND plan_type='import' AND used_at IS NULL AND expires_at>CURRENT_TIMESTAMP`, tokenHash, serviceID, actor.APIKeyID, actor.RoleID)
+	} else {
+		res, err = tx.ExecContext(ctx, `DELETE FROM business_knowledge_plans WHERE plan_token=? AND service_id=? AND actor_admin_id=? AND plan_type='import' AND used_at IS NULL AND expires_at>CURRENT_TIMESTAMP`, tokenHash, serviceID, actor.AdminID)
+	}
 	if err != nil {
 		return err
 	}
@@ -620,7 +803,11 @@ func (s *Store) ApplyKnowledgeImport(ctx context.Context, token string, serviceI
 }
 
 func updateKnowledgeTx(ctx context.Context, tx *sqlx.Tx, serviceID, id, revision int64, item knowledge.ExchangeItem, fingerprints map[int]string, actorID int64, approve bool, reviewNote, state string) error {
-	status, reviewer, reviewed := reviewFields(actorID, approve)
+	return updateKnowledgeForActorTx(ctx, tx, serviceID, id, revision, item, fingerprints, adminKnowledgeActor(actorID), approve, reviewNote, state)
+}
+
+func updateKnowledgeForActorTx(ctx context.Context, tx *sqlx.Tx, serviceID, id, revision int64, item knowledge.ExchangeItem, fingerprints map[int]string, actor KnowledgeActor, approve bool, reviewNote, state string) error {
+	status, reviewer, reviewerType, reviewerKeyID, reviewerRoleID, reviewed := reviewFields(actor, approve)
 	if state == "" {
 		state = "current"
 	}
@@ -654,7 +841,7 @@ func updateKnowledgeTx(ctx context.Context, tx *sqlx.Tx, serviceID, id, revision
 	if err != nil {
 		return err
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE business_knowledge SET natural_key=?,kind=?,locale=?,title=?,description=?,aliases_json=?,sensitivity=?,source_json=?,payload_schema_version=?,payload_json=?,search_text=?,review_status=?,reviewer_admin_id=?,reviewed_at=?,review_note=?,state=?,exposure=?,valid_from=?,valid_to=?,schema_fingerprint=?,revision=revision+1,content_sha256=?,duplicate_sha256=?,updated_at=CURRENT_TIMESTAMP WHERE service_id=? AND id=? AND revision=?`, item.Key, item.Kind, item.Locale, item.Title, item.Description, string(aliases), item.Sensitivity, string(source), item.PayloadSchemaVersion, string(payload), buildSearchText(item), status, reviewer, reviewed, reviewNote, state, exposureFor(item), item.ValidFrom, item.ValidTo, combinedFingerprint(fingerprints), hash, duplicateHash, serviceID, id, revision)
+	res, err := tx.ExecContext(ctx, `UPDATE business_knowledge SET natural_key=?,kind=?,locale=?,title=?,description=?,aliases_json=?,sensitivity=?,source_json=?,payload_schema_version=?,payload_json=?,search_text=?,review_status=?,reviewer_admin_id=?,reviewer_type=?,reviewer_api_key_id=?,reviewer_role_id=?,reviewed_at=?,review_note=?,state=?,exposure=?,valid_from=?,valid_to=?,schema_fingerprint=?,revision=revision+1,content_sha256=?,duplicate_sha256=?,updated_at=CURRENT_TIMESTAMP WHERE service_id=? AND id=? AND revision=?`, item.Key, item.Kind, item.Locale, item.Title, item.Description, string(aliases), item.Sensitivity, string(source), item.PayloadSchemaVersion, string(payload), buildSearchText(item), status, reviewer, reviewerType, reviewerKeyID, reviewerRoleID, reviewed, reviewNote, state, exposureFor(item), item.ValidFrom, item.ValidTo, combinedFingerprint(fingerprints), hash, duplicateHash, serviceID, id, revision)
 	if err != nil {
 		return err
 	}
@@ -668,7 +855,7 @@ func updateKnowledgeTx(ctx context.Context, tx *sqlx.Tx, serviceID, id, revision
 	if err := insertTargetsTx(ctx, tx, id, item.Targets, fingerprints); err != nil {
 		return err
 	}
-	return auditKnowledgeTx(ctx, tx, serviceID, id, actorID, "import_update", item.Key, old.Revision, old.Revision+1, old.ContentSHA256, hash, map[string]any{"targets": len(item.Targets), "approved": approve})
+	return auditKnowledgeForActorTx(ctx, tx, serviceID, id, actor, "import_update", item.Key, old.Revision, old.Revision+1, old.ContentSHA256, hash, map[string]any{"targets": len(item.Targets), "approved": approve})
 }
 
 func (s *Store) ApplyKnowledgeReview(ctx context.Context, token string, serviceID, actorID int64, plan knowledge.ReviewPlan) error {
@@ -738,10 +925,178 @@ func (s *Store) ApplyKnowledgeReview(ctx context.Context, token string, serviceI
 	return tx.Commit()
 }
 
+func (s *Store) ApplyKnowledgeReviewAuthorized(ctx context.Context, token string, serviceID int64, actor KnowledgeActor, authorize KnowledgeAuthorization, plan knowledge.ReviewPlan) error {
+	if plan.Action != "approve" && plan.Action != "revoke" {
+		return errors.New("invalid review action")
+	}
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := s.authorizeKnowledgeActorTx(ctx, tx, actor, authorize); err != nil {
+		return err
+	}
+	tokenHash := hashPlanToken(token)
+	var available int
+	if actor.Type == "api_key" {
+		err = tx.GetContext(ctx, &available, `SELECT 1 FROM business_knowledge_key_plans WHERE plan_token=? AND service_id=? AND actor_api_key_id=? AND actor_role_id=? AND plan_type='review' AND used_at IS NULL AND expires_at>CURRENT_TIMESTAMP`, tokenHash, serviceID, actor.APIKeyID, actor.RoleID)
+	} else {
+		err = tx.GetContext(ctx, &available, `SELECT 1 FROM business_knowledge_plans WHERE plan_token=? AND service_id=? AND actor_admin_id=? AND plan_type='review' AND used_at IS NULL AND expires_at>CURRENT_TIMESTAMP`, tokenHash, serviceID, actor.AdminID)
+	}
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	for _, id := range plan.IDs {
+		expected, ok := plan.Revisions[fmt.Sprint(id)]
+		if !ok {
+			return ErrKnowledgeConflict
+		}
+		var row knowledgeRow
+		if err := tx.GetContext(ctx, &row, `SELECT * FROM business_knowledge WHERE service_id=? AND id=?`, serviceID, id); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			}
+			return err
+		}
+		if row.Revision != expected {
+			return ErrKnowledgeConflict
+		}
+	}
+	status, operation := "verified", "approve"
+	if plan.Action == "revoke" {
+		status, operation = "revoked", "revoke"
+	}
+	_, reviewer, reviewerType, reviewerKeyID, reviewerRoleID, reviewed := reviewFields(actor, true)
+	for _, id := range plan.IDs {
+		expected := plan.Revisions[fmt.Sprint(id)]
+		var row knowledgeRow
+		if err := tx.GetContext(ctx, &row, `SELECT * FROM business_knowledge WHERE service_id=? AND id=?`, serviceID, id); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE business_knowledge SET review_status=?,reviewer_admin_id=?,reviewer_type=?,reviewer_api_key_id=?,reviewer_role_id=?,reviewed_at=?,revision=revision+1,updated_at=CURRENT_TIMESTAMP WHERE service_id=? AND id=? AND revision=?`, status, reviewer, reviewerType, reviewerKeyID, reviewerRoleID, reviewed, serviceID, id, expected)
+		if err != nil {
+			return err
+		}
+		changed, _ := res.RowsAffected()
+		if changed != 1 {
+			return ErrKnowledgeConflict
+		}
+		if err := auditKnowledgeForActorTx(ctx, tx, serviceID, id, actor, operation, row.NaturalKey, expected, expected+1, row.ContentSHA256, row.ContentSHA256, nil); err != nil {
+			return err
+		}
+	}
+	var res sql.Result
+	if actor.Type == "api_key" {
+		res, err = tx.ExecContext(ctx, `DELETE FROM business_knowledge_key_plans WHERE plan_token=? AND service_id=? AND actor_api_key_id=? AND actor_role_id=? AND plan_type='review' AND used_at IS NULL AND expires_at>CURRENT_TIMESTAMP`, tokenHash, serviceID, actor.APIKeyID, actor.RoleID)
+	} else {
+		res, err = tx.ExecContext(ctx, `DELETE FROM business_knowledge_plans WHERE plan_token=? AND service_id=? AND actor_admin_id=? AND plan_type='review' AND used_at IS NULL AND expires_at>CURRENT_TIMESTAMP`, tokenHash, serviceID, actor.AdminID)
+	}
+	if err != nil {
+		return err
+	}
+	changed, _ := res.RowsAffected()
+	if changed != 1 {
+		return ErrNotFound
+	}
+	return tx.Commit()
+}
+
 func (s *Store) AuditKnowledge(ctx context.Context, serviceID, id, actorID int64, operation, key string, oldRevision, newRevision int64, oldHash, newHash string, details any) error {
-	data, _ := json.Marshal(details)
-	_, err := s.db.ExecContext(ctx, `INSERT INTO business_knowledge_audit(service_id,knowledge_id,actor_admin_id,operation,natural_key,old_revision,new_revision,old_sha256,new_sha256,details_json) VALUES(?,?,?,?,?,?,?,?,?,?)`, serviceID, id, actorID, operation, key, nullableInt(oldRevision), nullableInt(newRevision), oldHash, newHash, string(data))
-	return err
+	return s.AuditKnowledgeForActor(ctx, serviceID, id, adminKnowledgeActor(actorID), operation, key, oldRevision, newRevision, oldHash, newHash, details)
+}
+
+func (s *Store) AuditKnowledgeForActor(ctx context.Context, serviceID, id int64, actor KnowledgeActor, operation, key string, oldRevision, newRevision int64, oldHash, newHash string, details any) error {
+	tx, err := s.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := auditKnowledgeForActorTx(ctx, tx, serviceID, id, actor, operation, key, oldRevision, newRevision, oldHash, newHash, details); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) ListKnowledgeAuditAfter(ctx context.Context, serviceID, beforeID int64, operation, naturalKey string, limit int) ([]KnowledgeAuditEntry, error) {
+	if limit < 1 || limit > 500 {
+		limit = 100
+	}
+	var rows []struct {
+		ID             int64         `db:"id"`
+		KnowledgeID    sql.NullInt64 `db:"knowledge_id"`
+		ActorType      string        `db:"actor_type"`
+		ActorAdminID   sql.NullInt64 `db:"actor_admin_id"`
+		ActorAPIKeyID  sql.NullInt64 `db:"actor_api_key_id"`
+		ActorRoleID    sql.NullInt64 `db:"actor_role_id"`
+		ActorKeyPrefix string        `db:"actor_key_prefix"`
+		ActorRoleName  string        `db:"actor_role_name"`
+		Operation      string        `db:"operation"`
+		NaturalKey     string        `db:"natural_key"`
+		OldRevision    sql.NullInt64 `db:"old_revision"`
+		NewRevision    sql.NullInt64 `db:"new_revision"`
+		OldSHA256      string        `db:"old_sha256"`
+		NewSHA256      string        `db:"new_sha256"`
+		DetailsJSON    string        `db:"details_json"`
+		CreatedAt      time.Time     `db:"created_at"`
+	}
+	query := `SELECT id,knowledge_id,actor_type,actor_admin_id,actor_api_key_id,actor_role_id,actor_key_prefix,actor_role_name,operation,natural_key,old_revision,new_revision,old_sha256,new_sha256,details_json,created_at FROM business_knowledge_audit WHERE service_id=?`
+	args := []any{serviceID}
+	if beforeID > 0 {
+		query += ` AND id<?`
+		args = append(args, beforeID)
+	}
+	if operation != "" {
+		query += ` AND operation=?`
+		args = append(args, operation)
+	}
+	if naturalKey != "" {
+		query += ` AND natural_key=?`
+		args = append(args, naturalKey)
+	}
+	query += ` ORDER BY id DESC LIMIT ?`
+	args = append(args, limit)
+	if err := s.db.SelectContext(ctx, &rows, query, args...); err != nil {
+		return nil, err
+	}
+	result := make([]KnowledgeAuditEntry, 0, len(rows))
+	for _, row := range rows {
+		entry := KnowledgeAuditEntry{ID: row.ID, ActorType: row.ActorType, ActorKeyPrefix: row.ActorKeyPrefix, ActorRoleName: row.ActorRoleName, Operation: row.Operation, NaturalKey: row.NaturalKey, OldSHA256: row.OldSHA256, NewSHA256: row.NewSHA256, CreatedAt: row.CreatedAt, Details: map[string]any{}}
+		if row.KnowledgeID.Valid {
+			v := row.KnowledgeID.Int64
+			entry.KnowledgeID = &v
+		}
+		if row.ActorAdminID.Valid {
+			v := row.ActorAdminID.Int64
+			entry.ActorAdminID = &v
+		}
+		if row.ActorAPIKeyID.Valid {
+			v := row.ActorAPIKeyID.Int64
+			entry.ActorAPIKeyID = &v
+		}
+		if row.ActorRoleID.Valid {
+			v := row.ActorRoleID.Int64
+			entry.ActorRoleID = &v
+		}
+		if row.OldRevision.Valid {
+			v := row.OldRevision.Int64
+			entry.OldRevision = &v
+		}
+		if row.NewRevision.Valid {
+			v := row.NewRevision.Int64
+			entry.NewRevision = &v
+		}
+		if row.DetailsJSON != "" {
+			if err := json.Unmarshal([]byte(row.DetailsJSON), &entry.Details); err != nil {
+				return nil, err
+			}
+		}
+		result = append(result, entry)
+	}
+	return result, nil
 }
 
 func (s *Store) MarkKnowledgeStale(ctx context.Context, serviceID, id, revision, actorID int64) error {
@@ -775,16 +1130,51 @@ func (s *Store) MarkKnowledgeStale(ctx context.Context, serviceID, id, revision,
 }
 
 func auditKnowledgeTx(ctx context.Context, tx *sqlx.Tx, serviceID, id, actorID int64, operation, key string, oldRevision, newRevision int64, oldHash, newHash string, details any) error {
+	return auditKnowledgeForActorTx(ctx, tx, serviceID, id, adminKnowledgeActor(actorID), operation, key, oldRevision, newRevision, oldHash, newHash, details)
+}
+
+func auditKnowledgeForActorTx(ctx context.Context, tx *sqlx.Tx, serviceID, id int64, actor KnowledgeActor, operation, key string, oldRevision, newRevision int64, oldHash, newHash string, details any) error {
 	data, _ := json.Marshal(details)
-	_, err := tx.ExecContext(ctx, `INSERT INTO business_knowledge_audit(service_id,knowledge_id,actor_admin_id,operation,natural_key,old_revision,new_revision,old_sha256,new_sha256,details_json) VALUES(?,?,?,?,?,?,?,?,?,?)`, serviceID, id, actorID, operation, key, nullableInt(oldRevision), nullableInt(newRevision), oldHash, newHash, string(data))
+	actorType := actor.Type
+	if actorType == "" {
+		actorType = "admin"
+	}
+	var adminID any
+	if actorType == "admin" && actor.AdminID > 0 {
+		adminID = actor.AdminID
+	}
+	var apiKeyID, roleID any
+	keyPrefix, roleName := "", ""
+	if actorType == "api_key" && actor.APIKeyID > 0 && actor.RoleID > 0 {
+		apiKeyID, roleID = actor.APIKeyID, actor.RoleID
+		var snapshot struct {
+			KeyPrefix string `db:"key_prefix"`
+			RoleName  string `db:"name"`
+		}
+		if err := tx.GetContext(ctx, &snapshot, `SELECT api_keys.key_prefix, roles.name FROM api_keys LEFT JOIN roles ON roles.id=? WHERE api_keys.id=?`, actor.RoleID, actor.APIKeyID); err == nil {
+			keyPrefix, roleName = snapshot.KeyPrefix, snapshot.RoleName
+		}
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO business_knowledge_audit(service_id,knowledge_id,actor_admin_id,actor_type,actor_api_key_id,actor_role_id,actor_key_prefix,actor_role_name,operation,natural_key,old_revision,new_revision,old_sha256,new_sha256,details_json) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, serviceID, nullableInt(id), adminID, actorType, apiKeyID, roleID, keyPrefix, roleName, operation, key, nullableInt(oldRevision), nullableInt(newRevision), oldHash, newHash, string(data))
 	return err
 }
 
-func reviewFields(actorID int64, approve bool) (string, any, any) {
+func reviewFields(actor KnowledgeActor, approve bool) (string, any, string, any, any, any) {
 	if approve {
-		return "verified", actorID, time.Now().UTC()
+		actorType := actor.Type
+		if actorType == "" {
+			actorType = "admin"
+		}
+		var adminID, apiKeyID, roleID any
+		if actorType == "admin" && actor.AdminID > 0 {
+			adminID = actor.AdminID
+		}
+		if actorType == "api_key" && actor.APIKeyID > 0 && actor.RoleID > 0 {
+			apiKeyID, roleID = actor.APIKeyID, actor.RoleID
+		}
+		return "verified", adminID, actorType, apiKeyID, roleID, time.Now().UTC()
 	}
-	return "needs_review", nil, nil
+	return "needs_review", nil, "", nil, nil, nil
 }
 
 func exposureFor(item knowledge.ExchangeItem) string {

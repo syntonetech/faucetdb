@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,8 +21,10 @@ import (
 	"github.com/faucetdb/faucet/internal/config"
 	"github.com/faucetdb/faucet/internal/connector"
 	"github.com/faucetdb/faucet/internal/connector/sqlite"
+	"github.com/faucetdb/faucet/internal/knowledge"
 	fmcp "github.com/faucetdb/faucet/internal/mcp"
 	"github.com/faucetdb/faucet/internal/model"
+	"github.com/faucetdb/faucet/internal/rbac"
 	"github.com/faucetdb/faucet/internal/service"
 )
 
@@ -419,7 +422,7 @@ func TestSystemEndpoints_APIKeyNotAdmin(t *testing.T) {
 	assertStatus(t, rr, http.StatusForbidden)
 }
 
-func TestKnowledgeManagementIsAdminOnlyAndReviewIsServerOwned(t *testing.T) {
+func TestKnowledgeManagementRBACAndReviewIsServerOwned(t *testing.T) {
 	env := newTestEnv(t)
 	admin := env.seedAdmin(t)
 	token := env.adminToken(t)
@@ -445,12 +448,7 @@ func TestKnowledgeManagementIsAdminOnlyAndReviewIsServerOwned(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := "/api/v1/system/knowledge/service/knowledge-test"
-	assertStatus(t, env.doAPIKey(t, "GET", path+"/items", nil, apiKey), http.StatusForbidden)
-	assertStatus(t, env.doAPIKey(t, "POST", path+"/items", jsonBody(t, map[string]any{}), apiKey), http.StatusForbidden)
-	assertStatus(t, env.doAPIKey(t, "PUT", path+"/items/1", jsonBody(t, map[string]any{}), apiKey), http.StatusForbidden)
-	assertStatus(t, env.doAPIKey(t, "DELETE", path+"/items/1", nil, apiKey), http.StatusForbidden)
-	assertStatus(t, env.doAPIKey(t, "PATCH", path+"/items/1/targets", jsonBody(t, map[string]any{}), apiKey), http.StatusForbidden)
-	assertStatus(t, env.doAPIKey(t, "POST", path+"/review", jsonBody(t, map[string]any{}), apiKey), http.StatusForbidden)
+	assertStatus(t, env.doAPIKey(t, "GET", path+"/items", nil, apiKey), http.StatusOK)
 
 	makeItem := func(key, title string) map[string]any {
 		return map[string]any{
@@ -460,6 +458,11 @@ func TestKnowledgeManagementIsAdminOnlyAndReviewIsServerOwned(t *testing.T) {
 			"payload":                map[string]any{"system_name": "Knowledge test", "chinese_name": "知识测试", "purpose": "审核流程", "scope": "测试数据源", "naming_rules": []any{}, "query_cautions": []any{}},
 		}
 	}
+	assertStatus(t, env.doAPIKey(t, "POST", path+"/items", jsonBody(t, map[string]any{"item": makeItem("unauthorized-create", "未授权新增")}), apiKey), http.StatusForbidden)
+	assertStatus(t, env.doAPIKey(t, "POST", path+"/imports/validate", jsonBody(t, map[string]any{"file": map[string]any{}}), apiKey), http.StatusForbidden)
+	assertStatus(t, env.doAPIKey(t, "GET", path+"/export", nil, apiKey), http.StatusForbidden)
+	assertStatus(t, env.doAPIKey(t, "GET", path+"/audit", nil, apiKey), http.StatusForbidden)
+	assertStatus(t, env.doAPIKey(t, "POST", path+"/review/preview", jsonBody(t, map[string]any{"action": "approve", "ids": []int64{1}}), apiKey), http.StatusForbidden)
 	items := []any{makeItem("invoice-term", "发票业务术语"), makeItem("staff-term", "员工业务术语")}
 	file := map[string]any{
 		"format": "faucet.business-knowledge", "schema_version": "1.0.0", "exported_at": time.Now().UTC().Format(time.RFC3339Nano),
@@ -548,6 +551,457 @@ func TestKnowledgeManagementIsAdminOnlyAndReviewIsServerOwned(t *testing.T) {
 	}
 	if untouched.ReviewStatus != "verified" {
 		t.Fatalf("query scope changed an unrelated record: %s", untouched.ReviewStatus)
+	}
+}
+
+func TestKnowledgeAPIKeyMaintenanceRESTWorkflow(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	serviceConfig := &model.ServiceConfig{Name: "knowledge-api-test", Driver: "sqlite", DSN: ":memory:", IsActive: true}
+	if err := env.store.CreateService(ctx, serviceConfig); err != nil {
+		t.Fatal(err)
+	}
+	role := &model.Role{Name: "Knowledge Editor", IsActive: true}
+	if err := env.store.CreateRole(ctx, role); err != nil {
+		t.Fatal(err)
+	}
+	capability := func(id string) model.RoleAccess {
+		return model.RoleAccess{ServiceName: serviceConfig.Name, Component: "_knowledge/*", PermissionID: id, RequestorMask: model.RequestorAPI}
+	}
+	rules := []model.RoleAccess{capability("knowledge.key_namespace"), capability("knowledge.create"), capability("knowledge.update"), capability("knowledge.import"), capability("knowledge.read_unpublished")}
+	if err := env.store.SetRoleAccess(ctx, role.ID, rules); err != nil {
+		t.Fatal(err)
+	}
+	secret := "faucet_knowledge_rest_api_workflow_key_123"
+	apiKey := &model.APIKey{KeyHash: config.HashAPIKey(secret), KeyPrefix: secret[:15], Label: "knowledge REST workflow", RoleID: role.ID, IsActive: true}
+	if err := env.store.CreateAPIKey(ctx, apiKey); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/system/knowledge/service/" + serviceConfig.Name
+	makeItem := func(key, title, description string) map[string]any {
+		return map[string]any{
+			"key": key, "kind": "A", "locale": "zh-CN", "title": title, "description": description,
+			"targets": []any{}, "sensitivity": "internal", "source": map[string]any{"type": "manual"},
+			"payload_schema_version": "1.0.0",
+			"payload":                map[string]any{"system_name": "Synthetic", "chinese_name": "合成测试", "purpose": "REST workflow", "scope": "Test only", "naming_rules": []any{}, "query_cautions": []any{}},
+		}
+	}
+	createdResponse := env.doAPIKey(t, http.MethodPost, path+"/items", jsonBody(t, map[string]any{"item": makeItem("rest-term", "REST 知识", "初始说明")}), secret)
+	assertStatus(t, createdResponse, http.StatusCreated)
+	var created struct {
+		ID           int64  `json:"id"`
+		Revision     int64  `json:"revision"`
+		ReviewStatus string `json:"review_status"`
+		ReviewerType string `json:"reviewer_type"`
+	}
+	decodeJSON(t, createdResponse, &created)
+	if created.ID <= 0 || created.Revision != 1 || created.ReviewStatus != "needs_review" || created.ReviewerType != "" {
+		t.Fatalf("new API knowledge item has unexpected lifecycle/reviewer fields: %+v", created)
+	}
+	assertStatus(t, env.doAPIKey(t, http.MethodPost, path+"/review/preview", jsonBody(t, map[string]any{"action": "approve", "ids": []int64{created.ID}}), secret), http.StatusForbidden)
+	assertStatus(t, env.doAPIKey(t, http.MethodGet, path+"/export", nil, secret), http.StatusForbidden)
+	listed := env.doAPIKey(t, http.MethodGet, path+"/items?review_status=needs_review", nil, secret)
+	assertStatus(t, listed, http.StatusOK)
+	var listResult struct {
+		Items []struct {
+			ID int64 `json:"id"`
+		} `json:"items"`
+		Total int `json:"total"`
+	}
+	decodeJSON(t, listed, &listResult)
+	if listResult.Total != 1 || len(listResult.Items) != 1 || listResult.Items[0].ID != created.ID {
+		t.Fatalf("Editor could not read authorized unpublished knowledge: %+v", listResult)
+	}
+
+	updatedItem := makeItem("rest-term", "REST 知识", "修订后的说明")
+	updatedResponse := env.doAPIKey(t, http.MethodPut, path+fmt.Sprintf("/items/%d", created.ID), jsonBody(t, map[string]any{"item": updatedItem, "revision": created.Revision}), secret)
+	assertStatus(t, updatedResponse, http.StatusOK)
+	var updated struct {
+		Revision int64 `json:"revision"`
+	}
+	decodeJSON(t, updatedResponse, &updated)
+	if updated.Revision != created.Revision+1 {
+		t.Fatalf("update revision = %d, want %d", updated.Revision, created.Revision+1)
+	}
+	staleUpdate := env.doAPIKey(t, http.MethodPut, path+fmt.Sprintf("/items/%d", created.ID), jsonBody(t, map[string]any{"item": makeItem("rest-term", "stale update probe", "must not be applied"), "revision": created.Revision}), secret)
+	assertStatus(t, staleUpdate, http.StatusConflict)
+	stillUpdated, err := env.store.GetKnowledge(ctx, serviceConfig.ID, created.ID)
+	if err != nil || stillUpdated.Title != "REST 知识" || stillUpdated.Revision != updated.Revision {
+		t.Fatalf("stale revision update changed the item: record=%+v err=%v", stillUpdated, err)
+	}
+
+	importFile := map[string]any{
+		"format": "faucet.business-knowledge", "schema_version": "1.0.0", "exported_at": time.Now().UTC().Format(time.RFC3339Nano),
+		"service": map[string]any{"name": serviceConfig.Name, "driver": serviceConfig.Driver, "schema_name": serviceConfig.Schema},
+		"items":   []any{makeItem("import-term", "导入知识", "批量导入说明")},
+	}
+	validated := env.doAPIKey(t, http.MethodPost, path+"/imports/validate", jsonBody(t, importFile), secret)
+	assertStatus(t, validated, http.StatusOK)
+	var plan struct {
+		PlanToken  string `json:"plan_token"`
+		FileSHA256 string `json:"file_sha256"`
+	}
+	decodeJSON(t, validated, &plan)
+	if plan.PlanToken == "" || plan.FileSHA256 == "" {
+		t.Fatal("API Key import preview omitted its plan token or file digest")
+	}
+	applied := env.doAPIKey(t, http.MethodPost, path+"/imports", jsonBody(t, map[string]any{"plan_token": plan.PlanToken, "file_sha256": plan.FileSHA256}), secret)
+	assertStatus(t, applied, http.StatusOK)
+	imported, err := env.store.GetKnowledgeByKey(ctx, serviceConfig.ID, "import-term", "zh-CN")
+	if err != nil || imported.ReviewStatus != "needs_review" {
+		t.Fatalf("Editor import did not stay unpublished: record=%+v err=%v", imported, err)
+	}
+	secondListPage := env.doAPIKey(t, http.MethodGet, path+"/items?review_status=needs_review&limit=1&offset=1", nil, secret)
+	assertStatus(t, secondListPage, http.StatusOK)
+	var pageResult struct {
+		Items   []json.RawMessage `json:"items"`
+		Total   int               `json:"total"`
+		Offset  int               `json:"offset"`
+		HasMore bool              `json:"has_more"`
+	}
+	decodeJSON(t, secondListPage, &pageResult)
+	if len(pageResult.Items) != 1 || pageResult.Total != 2 || pageResult.Offset != 1 || pageResult.HasMore {
+		t.Fatalf("knowledge list pagination returned incorrect authorized metadata: %+v", pageResult)
+	}
+
+	rules = append(rules,
+		capability("knowledge.publish"), capability("knowledge.revoke"), capability("knowledge.delete"),
+		capability("knowledge.export"), capability("knowledge.audit"),
+		model.RoleAccess{ServiceName: serviceConfig.Name, Component: "_knowledge", VerbMask: model.VerbGet, RequestorMask: model.RequestorAPI},
+	)
+	if err := env.store.SetRoleAccess(ctx, role.ID, rules); err != nil {
+		t.Fatal(err)
+	}
+	var review struct {
+		PlanToken string `json:"plan_token"`
+	}
+	preview := env.doAPIKey(t, http.MethodPost, path+"/review/preview", jsonBody(t, map[string]any{"action": "approve", "ids": []int64{created.ID}}), secret)
+	assertStatus(t, preview, http.StatusOK)
+	decodeJSON(t, preview, &review)
+	assertStatus(t, env.doAPIKey(t, http.MethodPost, path+"/review", jsonBody(t, map[string]any{"plan_token": review.PlanToken}), secret), http.StatusOK)
+	verified, err := env.store.GetKnowledge(ctx, serviceConfig.ID, created.ID)
+	if err != nil || verified.ReviewStatus != "verified" || verified.ReviewerType != "api_key" || verified.ReviewerAPIKeyID == nil || *verified.ReviewerAPIKeyID != apiKey.ID {
+		t.Fatalf("API Key review metadata was not server-recorded: record=%+v err=%v", verified, err)
+	}
+	staleDelete := env.doAPIKey(t, http.MethodDelete, path+fmt.Sprintf("/items/%d?revision=%d", created.ID, verified.Revision+1), nil, secret)
+	assertStatus(t, staleDelete, http.StatusConflict)
+	stillVerified, err := env.store.GetKnowledge(ctx, serviceConfig.ID, created.ID)
+	if err != nil || stillVerified.State == "retired" || stillVerified.Revision != verified.Revision {
+		t.Fatalf("stale revision delete changed the item: record=%+v err=%v", stillVerified, err)
+	}
+
+	firstPage := env.doAPIKey(t, http.MethodGet, path+"/export?limit=1&offset=0", nil, secret)
+	assertStatus(t, firstPage, http.StatusOK)
+	if firstPage.Header().Get("X-Faucet-Knowledge-Has-More") != "true" {
+		t.Fatalf("first authorized export page should advertise another page, got headers %v", firstPage.Header())
+	}
+	var exportFile struct {
+		Items []json.RawMessage `json:"items"`
+	}
+	decodeJSON(t, firstPage, &exportFile)
+	if len(exportFile.Items) != 1 {
+		t.Fatalf("export page returned %d items, want 1", len(exportFile.Items))
+	}
+	secondPage := env.doAPIKey(t, http.MethodGet, path+"/export?limit=1&offset=1", nil, secret)
+	assertStatus(t, secondPage, http.StatusOK)
+	if secondPage.Header().Get("X-Faucet-Knowledge-Has-More") != "false" {
+		t.Fatalf("second authorized export page should be final, got headers %v", secondPage.Header())
+	}
+	decodeJSON(t, secondPage, &exportFile)
+	if len(exportFile.Items) != 1 {
+		t.Fatalf("second export page returned %d items, want 1", len(exportFile.Items))
+	}
+
+	audit := env.doAPIKey(t, http.MethodGet, path+"/audit?limit=100", nil, secret)
+	assertStatus(t, audit, http.StatusOK)
+	var auditResult struct {
+		Items []struct {
+			ActorType     string `json:"actor_type"`
+			ActorAPIKeyID *int64 `json:"actor_api_key_id"`
+		} `json:"items"`
+	}
+	decodeJSON(t, audit, &auditResult)
+	if len(auditResult.Items) < 4 {
+		t.Fatalf("audit response omitted knowledge write/review history: %+v", auditResult.Items)
+	}
+	for _, entry := range auditResult.Items {
+		if entry.ActorType != "api_key" || entry.ActorAPIKeyID == nil || *entry.ActorAPIKeyID != apiKey.ID {
+			t.Fatalf("knowledge audit entry lost its API Key actor snapshot: %+v", entry)
+		}
+	}
+
+	preview = env.doAPIKey(t, http.MethodPost, path+"/review/preview", jsonBody(t, map[string]any{"action": "revoke", "ids": []int64{created.ID}}), secret)
+	assertStatus(t, preview, http.StatusOK)
+	decodeJSON(t, preview, &review)
+	assertStatus(t, env.doAPIKey(t, http.MethodPost, path+"/review", jsonBody(t, map[string]any{"plan_token": review.PlanToken}), secret), http.StatusOK)
+	assertStatus(t, env.doAPIKey(t, http.MethodDelete, path+fmt.Sprintf("/items/%d?revision=%d", imported.ID, imported.Revision), nil, secret), http.StatusOK)
+	retired, err := env.store.GetKnowledge(ctx, serviceConfig.ID, imported.ID)
+	if err != nil || retired.State != "retired" {
+		t.Fatalf("API Key delete did not retire the knowledge item: record=%+v err=%v", retired, err)
+	}
+}
+
+func TestKnowledgeKeyNamespacePermissionPreventsNaturalKeyConflictOracle(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	serviceConfig := &model.ServiceConfig{Name: "knowledge-key-scope-test", Driver: "sqlite", DSN: ":memory:", IsActive: true}
+	if err := env.store.CreateService(ctx, serviceConfig); err != nil {
+		t.Fatal(err)
+	}
+	admin := env.seedAdmin(t)
+	role := &model.Role{Name: "Scoped knowledge writer", IsActive: true}
+	if err := env.store.CreateRole(ctx, role); err != nil {
+		t.Fatal(err)
+	}
+	capability := func(id string) model.RoleAccess {
+		return model.RoleAccess{ServiceName: serviceConfig.Name, Component: "_knowledge/*", PermissionID: id, RequestorMask: model.RequestorAPI}
+	}
+	writeRules := []model.RoleAccess{capability("knowledge.create"), capability("knowledge.update"), capability("knowledge.import")}
+	if err := env.store.SetRoleAccess(ctx, role.ID, writeRules); err != nil {
+		t.Fatal(err)
+	}
+	secret := "faucet_knowledge_key_namespace_probe_123456"
+	if err := env.store.CreateAPIKey(ctx, &model.APIKey{KeyHash: config.HashAPIKey(secret), KeyPrefix: secret[:15], Label: "key namespace probe", RoleID: role.ID, IsActive: true}); err != nil {
+		t.Fatal(err)
+	}
+	makeItem := func(key, title string) knowledge.ExchangeItem {
+		return knowledge.ExchangeItem{
+			Key: key, Kind: "A", Locale: "en-US", Title: title, Description: "Synthetic natural-key authorization test",
+			Targets: []knowledge.Target{}, Sensitivity: "internal", Source: knowledge.Source{Type: "manual"}, PayloadSchemaVersion: "1.0.0",
+			Payload: map[string]any{"system_name": "Synthetic", "chinese_name": "合成测试", "purpose": "Natural-key authorization", "scope": "Test only", "naming_rules": []any{}, "query_cautions": []any{}},
+		}
+	}
+	for _, key := range []string{"existing-key", "update-target"} {
+		if _, err := env.store.CreateKnowledge(ctx, serviceConfig.ID, makeItem(key, key), map[int]string{}, admin.ID, false, "", "current"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := "/api/v1/system/knowledge/service/" + serviceConfig.Name
+	toBody := func(item knowledge.ExchangeItem) map[string]any { return map[string]any{"item": item} }
+	createExisting := env.doAPIKey(t, http.MethodPost, path+"/items", jsonBody(t, toBody(makeItem("existing-key", "collision"))), secret)
+	createMissing := env.doAPIKey(t, http.MethodPost, path+"/items", jsonBody(t, toBody(makeItem("never-seen-key", "new"))), secret)
+	assertStatus(t, createExisting, http.StatusForbidden)
+	assertStatus(t, createMissing, http.StatusForbidden)
+	if createExisting.Body.String() != createMissing.Body.String() {
+		t.Fatalf("unauthorized create disclosed natural-key existence: existing=%q missing=%q", createExisting.Body.String(), createMissing.Body.String())
+	}
+
+	var updateTarget struct{ ID, Revision int64 }
+	seeded, err := env.store.GetKnowledgeByKey(ctx, serviceConfig.ID, "update-target", "en-US")
+	if err != nil {
+		t.Fatal(err)
+	}
+	updateTarget.ID, updateTarget.Revision = seeded.ID, seeded.Revision
+	updateExisting := env.doAPIKey(t, http.MethodPut, path+fmt.Sprintf("/items/%d", updateTarget.ID), jsonBody(t, map[string]any{"item": makeItem("existing-key", "collision"), "revision": updateTarget.Revision}), secret)
+	updateMissing := env.doAPIKey(t, http.MethodPut, path+fmt.Sprintf("/items/%d", updateTarget.ID), jsonBody(t, map[string]any{"item": makeItem("never-seen-key", "new"), "revision": updateTarget.Revision}), secret)
+	assertStatus(t, updateExisting, http.StatusForbidden)
+	assertStatus(t, updateMissing, http.StatusForbidden)
+	if updateExisting.Body.String() != updateMissing.Body.String() {
+		t.Fatalf("unauthorized update disclosed natural-key existence: existing=%q missing=%q", updateExisting.Body.String(), updateMissing.Body.String())
+	}
+
+	makeFile := func(key string) map[string]any {
+		item := makeItem(key, key)
+		return map[string]any{
+			"format": knowledge.Format, "schema_version": knowledge.SchemaVersion, "exported_at": time.Now().UTC().Format(time.RFC3339Nano),
+			"service": map[string]any{"name": serviceConfig.Name, "driver": serviceConfig.Driver, "schema_name": serviceConfig.Schema}, "items": []any{item},
+		}
+	}
+	importExisting := env.doAPIKey(t, http.MethodPost, path+"/imports/validate", jsonBody(t, makeFile("existing-key")), secret)
+	importMissing := env.doAPIKey(t, http.MethodPost, path+"/imports/validate", jsonBody(t, makeFile("never-seen-key")), secret)
+	assertStatus(t, importExisting, http.StatusForbidden)
+	assertStatus(t, importMissing, http.StatusForbidden)
+	if importExisting.Body.String() != importMissing.Body.String() {
+		t.Fatalf("unauthorized import preview disclosed natural-key existence: existing=%q missing=%q", importExisting.Body.String(), importMissing.Body.String())
+	}
+
+	writeRules = append(writeRules, capability(rbac.KnowledgeKeyNamespacePermissionID))
+	if err := env.store.SetRoleAccess(ctx, role.ID, writeRules); err != nil {
+		t.Fatal(err)
+	}
+	assertStatus(t, env.doAPIKey(t, http.MethodPost, path+"/items", jsonBody(t, toBody(makeItem("existing-key", "collision"))), secret), http.StatusConflict)
+	assertStatus(t, env.doAPIKey(t, http.MethodPut, path+fmt.Sprintf("/items/%d", updateTarget.ID), jsonBody(t, map[string]any{"item": makeItem("existing-key", "collision"), "revision": updateTarget.Revision}), secret), http.StatusConflict)
+
+	preview := env.doAPIKey(t, http.MethodPost, path+"/imports/validate", jsonBody(t, makeFile("apply-after-revoke")), secret)
+	assertStatus(t, preview, http.StatusOK)
+	var plan struct{ PlanToken, FileSHA256 string }
+	decodeJSON(t, preview, &plan)
+	writeRules = writeRules[:len(writeRules)-1]
+	if err := env.store.SetRoleAccess(ctx, role.ID, writeRules); err != nil {
+		t.Fatal(err)
+	}
+	applied := env.doAPIKey(t, http.MethodPost, path+"/imports", jsonBody(t, map[string]any{"plan_token": plan.PlanToken, "file_sha256": plan.FileSHA256}), secret)
+	assertStatus(t, applied, http.StatusForbidden)
+	if _, err := env.store.GetKnowledgeByKey(ctx, serviceConfig.ID, "apply-after-revoke", "en-US"); err == nil {
+		t.Fatal("import applied after the key-namespace permission was revoked")
+	}
+}
+
+func TestKnowledgeRetargetDoesNotEnumerateUnauthorizedSchemaObjects(t *testing.T) {
+	env, _ := newTestEnvWithSQLite(t)
+	ctx := context.Background()
+	serviceConfig, err := env.store.GetServiceByName(ctx, "testdb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := env.store.GetAdminByEmail(ctx, "admin@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	role := &model.Role{Name: "Scoped retarget writer", IsActive: true}
+	if err := env.store.CreateRole(ctx, role); err != nil {
+		t.Fatal(err)
+	}
+	access := []model.RoleAccess{
+		{ServiceName: serviceConfig.Name, Component: "_knowledge/old_table", VerbMask: 0, PermissionID: "knowledge.update", RequestorMask: model.RequestorAPI},
+		{ServiceName: serviceConfig.Name, Component: "_knowledge/*", VerbMask: 0, PermissionID: rbac.KnowledgeKeyNamespacePermissionID, RequestorMask: model.RequestorAPI},
+	}
+	if err := env.store.SetRoleAccess(ctx, role.ID, access); err != nil {
+		t.Fatal(err)
+	}
+	secret := "faucet_retarget_schema_oracle_key_123456"
+	if err := env.store.CreateAPIKey(ctx, &model.APIKey{KeyHash: config.HashAPIKey(secret), KeyPrefix: secret[:15], Label: "retarget schema probe", RoleID: role.ID, IsActive: true}); err != nil {
+		t.Fatal(err)
+	}
+	item := knowledge.ExchangeItem{
+		Key: "retarget-schema-probe", Kind: "B", Locale: "en-US", Title: "Target probe", Description: "Synthetic authorization test",
+		Targets:     []knowledge.Target{{SchemaName: "main", ObjectType: "table", ObjectName: "old_table", Role: "primary"}},
+		Sensitivity: "internal", Source: knowledge.Source{Type: "manual"}, PayloadSchemaVersion: "1.0.0",
+		Payload: map[string]any{"object_type": "table", "chinese_name": "合成测试", "purpose": "Schema authorization", "grain": "one row", "category": "master", "common_filters": []any{}, "recommendation": "normal"},
+	}
+	created, err := env.store.CreateKnowledge(ctx, serviceConfig.ID, item, map[int]string{0: ""}, admin.ID, false, "", "current")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := fmt.Sprintf("/api/v1/system/knowledge/service/%s/items/%d/targets", serviceConfig.Name, created.ID)
+	retarget := func(object string) *httptest.ResponseRecorder {
+		return env.doAPIKey(t, http.MethodPatch, path, jsonBody(t, map[string]any{
+			"revision": created.Revision,
+			"targets":  []any{map[string]any{"schema_name": "main", "object_type": "table", "object_name": object, "role": "primary"}},
+		}), secret)
+	}
+	existingUnauthorized := retarget("users")
+	missingUnauthorized := retarget("object_that_does_not_exist")
+	assertStatus(t, existingUnauthorized, http.StatusForbidden)
+	assertStatus(t, missingUnauthorized, http.StatusForbidden)
+	if existingUnauthorized.Body.String() != missingUnauthorized.Body.String() {
+		t.Fatalf("retarget disclosed unauthorized schema object existence: existing=%q missing=%q", existingUnauthorized.Body.String(), missingUnauthorized.Body.String())
+	}
+}
+
+func TestKnowledgeDeleteHidesRevisionConflictForInaccessibleItems(t *testing.T) {
+	env, _ := newTestEnvWithSQLite(t)
+	ctx := context.Background()
+	serviceConfig, err := env.store.GetServiceByName(ctx, "testdb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := env.store.GetAdminByEmail(ctx, "admin@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	role := &model.Role{Name: "Scoped delete role", IsActive: true}
+	if err := env.store.CreateRole(ctx, role); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.store.SetRoleAccess(ctx, role.ID, []model.RoleAccess{{ServiceName: serviceConfig.Name, Component: "_knowledge/visible_table", VerbMask: 0, PermissionID: "knowledge.delete", RequestorMask: model.RequestorAPI}}); err != nil {
+		t.Fatal(err)
+	}
+	secret := "faucet_delete_revision_oracle_key_123456"
+	if err := env.store.CreateAPIKey(ctx, &model.APIKey{KeyHash: config.HashAPIKey(secret), KeyPrefix: secret[:15], Label: "delete revision probe", RoleID: role.ID, IsActive: true}); err != nil {
+		t.Fatal(err)
+	}
+	hidden := knowledge.ExchangeItem{
+		Key: "hidden-delete-probe", Kind: "B", Locale: "en-US", Title: "Hidden delete target", Description: "Synthetic authorization test",
+		Targets:     []knowledge.Target{{SchemaName: "main", ObjectType: "table", ObjectName: "secret_table", Role: "primary"}},
+		Sensitivity: "internal", Source: knowledge.Source{Type: "manual"}, PayloadSchemaVersion: "1.0.0",
+		Payload: map[string]any{"object_type": "table", "chinese_name": "合成测试", "purpose": "Delete authorization", "grain": "one row", "category": "master", "common_filters": []any{}, "recommendation": "normal"},
+	}
+	created, err := env.store.CreateKnowledge(ctx, serviceConfig.ID, hidden, map[int]string{0: ""}, admin.ID, false, "", "current")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := fmt.Sprintf("/api/v1/system/knowledge/service/%s/items/%%d?revision=2", serviceConfig.Name)
+	inaccessible := env.doAPIKey(t, http.MethodDelete, fmt.Sprintf(path, created.ID), nil, secret)
+	missing := env.doAPIKey(t, http.MethodDelete, fmt.Sprintf(path, created.ID+1000), nil, secret)
+	assertStatus(t, inaccessible, http.StatusNotFound)
+	assertStatus(t, missing, http.StatusNotFound)
+	if inaccessible.Body.String() != missing.Body.String() {
+		t.Fatalf("delete disclosed revision conflict for an inaccessible item: hidden=%q missing=%q", inaccessible.Body.String(), missing.Body.String())
+	}
+}
+
+func TestKnowledgeImportPreviewDoesNotEnumerateUnauthorizedSchemaObjects(t *testing.T) {
+	env, _ := newTestEnvWithSQLite(t)
+	ctx := context.Background()
+	role := &model.Role{Name: "Scoped Knowledge Importer", IsActive: true}
+	if err := env.store.CreateRole(ctx, role); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.store.SetRoleAccess(ctx, role.ID, []model.RoleAccess{{ServiceName: "testdb", Component: "_knowledge/allowed_table", PermissionID: "knowledge.import", RequestorMask: model.RequestorAPI}}); err != nil {
+		t.Fatal(err)
+	}
+	secret := "faucet_knowledge_schema_scope_key_123456"
+	if err := env.store.CreateAPIKey(ctx, &model.APIKey{KeyHash: config.HashAPIKey(secret), KeyPrefix: secret[:15], Label: "schema scope test", RoleID: role.ID, IsActive: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	makeImport := func(key, object string) map[string]any {
+		item := map[string]any{
+			"key": key, "kind": "B", "locale": "en-US", "title": "Scope test", "description": "Synthetic schema authorization test",
+			"targets":     []any{map[string]any{"schema_name": "main", "object_type": "table", "object_name": object, "role": "primary"}},
+			"sensitivity": "internal", "source": map[string]any{"type": "manual"}, "payload_schema_version": "1.0.0",
+			"payload": map[string]any{"object_type": "table", "chinese_name": "合成测试", "purpose": "schema authorization", "grain": "one row", "category": "master", "common_filters": []any{}, "recommendation": "normal"},
+		}
+		return map[string]any{
+			"format": "faucet.business-knowledge", "schema_version": "1.0.0", "exported_at": time.Now().UTC().Format(time.RFC3339Nano),
+			"service": map[string]any{"name": "testdb", "driver": "sqlite", "schema_name": ""}, "items": []any{item},
+		}
+	}
+	path := "/api/v1/system/knowledge/service/testdb/imports/validate"
+	unauthorizedExisting := env.doAPIKey(t, http.MethodPost, path, jsonBody(t, makeImport("existing-object-probe", "users")), secret)
+	unauthorizedMissing := env.doAPIKey(t, http.MethodPost, path, jsonBody(t, makeImport("missing-object-probe", "object_that_does_not_exist")), secret)
+	assertStatus(t, unauthorizedExisting, http.StatusForbidden)
+	assertStatus(t, unauthorizedMissing, http.StatusForbidden)
+	if strings.TrimSpace(unauthorizedExisting.Body.String()) != strings.TrimSpace(unauthorizedMissing.Body.String()) {
+		t.Fatalf("import preview disclosed unauthorized schema object existence: existing=%s missing=%s", unauthorizedExisting.Body.String(), unauthorizedMissing.Body.String())
+	}
+}
+
+func TestKnowledgeReviewFilterDoesNotRevealInaccessibleMatches(t *testing.T) {
+	env := newTestEnv(t)
+	admin := env.seedAdmin(t)
+	ctx := context.Background()
+	serviceConfig := &model.ServiceConfig{Name: "knowledge-review-scope-test", Driver: "sqlite", DSN: ":memory:", IsActive: true}
+	if err := env.store.CreateService(ctx, serviceConfig); err != nil {
+		t.Fatal(err)
+	}
+	role := &model.Role{Name: "Scoped Knowledge Manager", IsActive: true}
+	if err := env.store.CreateRole(ctx, role); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.store.SetRoleAccess(ctx, role.ID, []model.RoleAccess{{ServiceName: serviceConfig.Name, Component: "_knowledge/public_table", PermissionID: "knowledge.publish", RequestorMask: model.RequestorAPI}}); err != nil {
+		t.Fatal(err)
+	}
+	secret := "faucet_knowledge_review_scope_key_123456"
+	if err := env.store.CreateAPIKey(ctx, &model.APIKey{KeyHash: config.HashAPIKey(secret), KeyPrefix: secret[:15], Label: "scope test", RoleID: role.ID, IsActive: true}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := env.store.CreateKnowledge(ctx, serviceConfig.ID, knowledge.ExchangeItem{
+		Key: "hidden-table", Kind: "B", Locale: "en-US", Title: "unique hidden review phrase", Targets: []knowledge.Target{{SchemaName: "main", ObjectType: "table", ObjectName: "secret_table", Role: "primary"}},
+		Sensitivity: "internal", Source: knowledge.Source{Type: "manual"}, PayloadSchemaVersion: knowledge.SchemaVersion,
+		Payload: map[string]any{"object_type": "table", "chinese_name": "隐藏表", "purpose": "scope test", "grain": "one row", "category": "master", "common_filters": []any{}, "recommendation": "normal"},
+	}, nil, admin.ID, false, "", "current")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/system/knowledge/service/" + serviceConfig.Name + "/review/preview"
+	blocked := env.doAPIKey(t, http.MethodPost, path, jsonBody(t, map[string]any{"action": "approve", "q": "unique hidden review phrase"}), secret)
+	noMatch := env.doAPIKey(t, http.MethodPost, path, jsonBody(t, map[string]any{"action": "approve", "q": "phrase that has no matching item"}), secret)
+	assertStatus(t, blocked, http.StatusNotFound)
+	assertStatus(t, noMatch, http.StatusNotFound)
+	if strings.TrimSpace(blocked.Body.String()) != strings.TrimSpace(noMatch.Body.String()) {
+		t.Fatalf("review filter disclosed hidden-match existence: blocked=%s no_match=%s", blocked.Body.String(), noMatch.Body.String())
 	}
 }
 

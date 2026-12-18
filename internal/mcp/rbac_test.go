@@ -135,7 +135,7 @@ func (e *rbacTestEnv) ctxFor(t *testing.T, roleName string) context.Context {
 	case "nil":
 		return context.Background()
 	case "admin":
-		return rbac.WithPrincipal(context.Background(), &rbac.Principal{Type: rbac.PrincipalAdmin, IsAdmin: true})
+		return rbac.WithPrincipal(context.Background(), &rbac.Principal{Type: rbac.PrincipalAdmin, AdminID: 1, IsAdmin: true})
 	}
 	role, ok := e.roles[roleName]
 	if !ok {
@@ -1173,6 +1173,55 @@ func TestKnowledgeToolsRequireKnowledgeAndSchemaObjectGrants(t *testing.T) {
 	}
 	if adminGet.IsError || !strings.Contains(resultText(t, adminGet), "Private user profile data") {
 		t.Fatalf("administrator lost knowledge read access: %s", resultText(t, adminGet))
+	}
+}
+
+func TestKnowledgeSearchDoesNotMatchHiddenArtifactFields(t *testing.T) {
+	env := newRBACTestEnv(t)
+	ctx := context.Background()
+	admin := &model.Admin{Email: "mcp-artifact-search@example.invalid", PasswordHash: "hash", Name: "MCP Artifact Search", IsActive: true}
+	if err := env.store.CreateAdmin(ctx, admin); err != nil {
+		t.Fatal(err)
+	}
+	service, err := env.store.GetServiceByName(ctx, rbacTestService)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := knowledge.ExchangeItem{
+		Key: "sql.users.status-check", Kind: "E", Locale: "en-US", Title: "User status check", Description: "Approved read-only query template",
+		Targets:     []knowledge.Target{{SchemaName: "main", ObjectType: "table", ObjectName: "users", Role: "primary"}},
+		Sensitivity: "internal", Source: knowledge.Source{Type: "manual"}, PayloadSchemaVersion: knowledge.SchemaVersion,
+		Payload: map[string]any{
+			"artifact_type": "query_template", "sql_text": "SELECT id FROM users WHERE status = :status",
+			"parameters": []any{map[string]any{"name": "internal_probe_marker", "db_type": "text", "required": true, "description": "private parameter metadata"}},
+		},
+	}
+	if _, err := env.store.CreateKnowledge(ctx, service.ID, item, map[int]string{0: "users-fingerprint"}, admin.ID, true, "reviewed", "current"); err != nil {
+		t.Fatal(err)
+	}
+
+	env.createRole(t, "artifact-reader", true, []model.RoleAccess{
+		{ServiceName: rbacTestService, Component: "_table/*", VerbMask: model.VerbGet},
+		{ServiceName: rbacTestService, Component: "_schema/*", VerbMask: model.VerbGet},
+		{ServiceName: rbacTestService, Component: "_knowledge", VerbMask: model.VerbGet},
+		{ServiceName: rbacTestService, Component: "_knowledge/*", VerbMask: model.VerbGet},
+	})
+	result, err := env.srv.handleSearchKnowledge(env.ctxFor(t, "artifact-reader"), callReq(map[string]any{"service": rbacTestService, "query": "internal_probe_marker"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.IsError {
+		t.Fatalf("authorized artifact search failed: %s", resultText(t, result))
+	}
+	var response struct {
+		Total     int              `json:"total"`
+		Knowledge []map[string]any `json:"knowledge"`
+	}
+	if err := json.Unmarshal([]byte(resultText(t, result)), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Total != 0 || len(response.Knowledge) != 0 || strings.Contains(resultText(t, result), "internal_probe_marker") || strings.Contains(resultText(t, result), "business_content") {
+		t.Fatalf("search disclosed a hidden parameter through matches or counts: %s", resultText(t, result))
 	}
 }
 

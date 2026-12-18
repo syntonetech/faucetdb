@@ -25,7 +25,7 @@ import type { TranslationFunction } from '../i18n';
 import { buildTemplateAccess } from '../lib/role-templates';
 import type { PermissionTemplate } from '../lib/role-templates';
 import { PermissionMatrix } from '../components/PermissionMatrix';
-import type { PermissionDefinition } from '../components/PermissionMatrix';
+import type { PermissionDefinition } from '../lib/permission-matrix';
 
 /* ------------------------------------------------------------------ Model */
 
@@ -57,6 +57,7 @@ interface RoleAccess {
   service_name: string;
   component: string;
   verb_mask: number;
+  permission_id?: string;
   requestor_mask?: number;
   filters?: Filter[];
   filter_op?: string;
@@ -128,6 +129,9 @@ function componentMatchesNothing(component: string): boolean {
 
 /** One rule as a sentence: "Read on shop (all tables)", "Full access on orders in shop". */
 function ruleSentence(r: RoleAccess, t: (key: string) => string): ComponentChildren {
+  if (r.permission_id) {
+    return <>{t('roles.permissionSpecificGrant')} <Mono>{r.permission_id}</Mono> {t('roles.on')} {databaseWords(r.service_name, t)} (<Mono>{r.component}</Mono>)</>;
+  }
   const level = levelWords(r.verb_mask, t);
   const comp = trimComponent(r.component);
   if (isAll(comp)) {
@@ -193,6 +197,7 @@ interface RuleForm {
   /** "" means all tables (stored as "*"). */
   component: string;
   mask: number;
+  permission_id?: string;
   level: Level;
   // Carried through untouched so editing a role never drops stored data.
   requestor_mask: number;
@@ -231,6 +236,7 @@ function ruleFromAccess(a: RoleAccess, serviceNames: string[]): RuleForm {
     servicePattern: !isAll(service) && service.endsWith('*') && !serviceNames.includes(service),
     component: isAll(a.component) ? '' : a.component,
     mask: a.verb_mask,
+    permission_id: a.permission_id,
     level: levelForMask(a.verb_mask),
     requestor_mask: a.requestor_mask ?? 1,
     filters: a.filters || [],
@@ -243,6 +249,7 @@ function ruleToAccess(r: RuleForm): RoleAccess {
     service_name: r.service.trim() || '*',
     component: r.component.trim() || '*',
     verb_mask: r.mask,
+    ...(r.permission_id ? { permission_id: r.permission_id } : {}),
     requestor_mask: r.requestor_mask,
     filters: r.filters,
     filter_op: r.filter_op,
@@ -270,6 +277,20 @@ const TEMPLATES: { id: TemplateKind; nameKey: string; descriptionKey: string; la
     hintKey: 'roles.templateMaintenanceHelp',
     nameKey: 'roles.templateMaintenanceName',
     descriptionKey: 'roles.templateMaintenanceDescription',
+  },
+  {
+    id: 'knowledge_editor',
+    labelKey: 'roles.templateKnowledgeEditorTitle',
+    hintKey: 'roles.templateKnowledgeEditorHelp',
+    nameKey: 'roles.templateKnowledgeEditorName',
+    descriptionKey: 'roles.templateKnowledgeEditorDescription',
+  },
+  {
+    id: 'knowledge_manager',
+    labelKey: 'roles.templateKnowledgeManagerTitle',
+    hintKey: 'roles.templateKnowledgeManagerHelp',
+    nameKey: 'roles.templateKnowledgeManagerName',
+    descriptionKey: 'roles.templateKnowledgeManagerDescription',
   },
   {
     id: 'full',
@@ -549,13 +570,16 @@ function RoleEditor({ open, role, copyFrom, roles, services, keyCounts, catalog,
   onClose: () => void;
   onSaved: (role: Role, created: boolean) => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const serviceNames = useMemo(() => services.map((s) => s.name), [services]);
   const [form, setForm] = useState<RoleForm>({ name: '', description: '', is_active: true, rules: [] });
   const [errors, setErrors] = useState<{ name?: string; rules?: string }>({});
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [tables, setTables] = useState<Record<string, string[] | 'loading' | 'error'>>({});
+  const [knowledgeScopeService, setKnowledgeScopeService] = useState('');
+  const [knowledgeScopePermission, setKnowledgeScopePermission] = useState('knowledge.create');
+  const [knowledgeScopeObject, setKnowledgeScopeObject] = useState('');
   const [templateKind, setTemplateKind] = useState<TemplateKind>('read');
   const [templateAllServices, setTemplateAllServices] = useState(false);
   const [templateServices, setTemplateServices] = useState<string[]>([]);
@@ -577,6 +601,9 @@ function RoleEditor({ open, role, copyFrom, roles, services, keyCounts, catalog,
     setTemplateError(null);
     setCompareRoleId('');
     const sourceRole = role || copyFrom;
+    const existingKnowledgeService = sourceRole?.access?.find((rule) => rule.permission_id?.startsWith('knowledge.') && rule.service_name !== '*')?.service_name;
+    setKnowledgeScopeService(existingKnowledgeService || services[0]?.name || '');
+    setKnowledgeScopeObject('');
     if (sourceRole) {
       setForm({
         name: copyFrom && !role ? uniqueName(`${copyFrom.name} ${t('roles.copySuffix')}`, roles) : sourceRole.name,
@@ -604,16 +631,28 @@ function RoleEditor({ open, role, copyFrom, roles, services, keyCounts, catalog,
           setTables((t) => ({ ...t, [s]: 'error' }));
         });
     }
-  }, [open, form.rules, serviceNames]);
+    const selectedKnowledgeService = knowledgeScopeService.trim();
+    if (selectedKnowledgeService && serviceNames.includes(selectedKnowledgeService) && !tableReq.current.has(selectedKnowledgeService)) {
+      tableReq.current.add(selectedKnowledgeService);
+      setTables((t) => ({ ...t, [selectedKnowledgeService]: 'loading' }));
+      apiFetch(`/api/v1/${encodeURIComponent(selectedKnowledgeService)}/_table`)
+        .then((res) => setTables((t) => ({ ...t, [selectedKnowledgeService]: (res.resource || []).map((x: { name: string }) => x.name) })))
+        .catch(() => {
+          tableReq.current.delete(selectedKnowledgeService);
+          setTables((t) => ({ ...t, [selectedKnowledgeService]: 'error' }));
+        });
+    }
+  }, [open, form.rules, serviceNames, knowledgeScopeService]);
 
   function patchRule(key: number, patch: Partial<RuleForm>) {
     setForm((f) => ({ ...f, rules: f.rules.map((r) => (r.key === key ? { ...r, ...patch } : r)) }));
   }
 
   async function applyTemplate() {
-    const scope = templateAllServices ? ['*'] : templateServices;
+    const knowledgeTemplate = templateKind === 'knowledge_editor' || templateKind === 'knowledge_manager';
+    const scope = !knowledgeTemplate && templateAllServices ? ['*'] : templateServices;
     if (scope.length === 0) {
-      setTemplateError(t('roles.templateChooseDatabase'));
+      setTemplateError(knowledgeTemplate ? t('roles.knowledgeTemplateChooseDatabase') : t('roles.templateChooseDatabase'));
       return;
     }
     if (form.rules.length > 0) {
@@ -621,6 +660,8 @@ function RoleEditor({ open, role, copyFrom, roles, services, keyCounts, catalog,
       if (!accepted) return;
     }
     const definition = TEMPLATES.find((item) => item.id === templateKind)!;
+    const concreteKnowledgeService = scope.find((service) => service !== '*') || services[0]?.name || '';
+    if (knowledgeTemplate) setKnowledgeScopeService(concreteKnowledgeService);
     setForm((current) => ({
       ...current,
       name: current.name || uniqueName(t(definition.nameKey), roles),
@@ -636,7 +677,7 @@ function RoleEditor({ open, role, copyFrom, roles, services, keyCounts, catalog,
     const name = form.name.trim();
     if (!name) e.name = t('roles.nameRequired');
     else if (roles.some((r) => r.id !== role?.id && r.name.toLowerCase() === name.toLowerCase())) e.name = t('roles.nameTaken', { name });
-    if (form.rules.some((r) => r.mask === 0)) e.rules = t('roles.ruleNeedsPermission');
+    if (form.rules.some((r) => r.mask === 0 && !r.permission_id)) e.rules = t('roles.ruleNeedsPermission');
     else if (form.rules.some((r) => r.servicePattern && !r.service.trim())) e.rules = t('roles.databasePatternRequired');
     setErrors(e);
     return !e.name && !e.rules;
@@ -648,6 +689,7 @@ function RoleEditor({ open, role, copyFrom, roles, services, keyCounts, catalog,
     service_name: rule.service_name,
     component: rule.component,
     verb_mask: rule.verb_mask,
+    permission_id: rule.permission_id,
     requestor_mask: rule.requestor_mask ?? 1,
     filters: rule.filters || [],
     filter_op: rule.filter_op || 'AND',
@@ -665,9 +707,9 @@ function RoleEditor({ open, role, copyFrom, roles, services, keyCounts, catalog,
     const tools = permission.mcp_tools ?? [];
     if (tools.length === 0) return [];
     const mapped = permission.rules.some((rule) => changedRules.some((changed) =>
-      changed.component === '*' || changed.component === rule.component ||
+      changed.permission_id === rule.permission_id && (changed.component === '*' || changed.component === rule.component ||
       (rule.component.endsWith('*') && changed.component.startsWith(rule.component.slice(0, -1))) ||
-      (changed.component.endsWith('*') && rule.component.startsWith(changed.component.slice(0, -1))),
+      (changed.component.endsWith('*') && rule.component.startsWith(changed.component.slice(0, -1)))),
     ));
     return mapped ? tools : [];
   }))];
@@ -677,10 +719,27 @@ function RoleEditor({ open, role, copyFrom, roles, services, keyCounts, catalog,
   const comparisonKeys = new Set(comparisonRules.map(ruleKey));
   const compareAdded = proposedAccess.filter((rule) => !comparisonKeys.has(ruleKey(rule)));
   const compareRemoved = comparisonRules.filter((rule) => !proposedKeys.has(ruleKey(rule)));
+  const knowledgeCapabilities = catalog.filter((permission) => permission.grantable && permission.object_scoped === true && permission.rules.some((rule) => !!rule.permission_id));
+  const knowledgeScopePermissionDefinition = knowledgeCapabilities.find((permission) => permission.id === knowledgeScopePermission) || knowledgeCapabilities[0];
+  const knowledgeScopeObjects = Array.isArray(tables[knowledgeScopeService]) ? tables[knowledgeScopeService] as string[] : [];
+  const scopedKnowledgeRules = form.rules.filter((rule) => rule.permission_id?.startsWith('knowledge.') && rule.component !== '_knowledge/*' && (rule.component === '_knowledge' || rule.component.startsWith('_knowledge/')));
+  const knowledgeScopeComponent = knowledgeScopeObject ? `_knowledge/${knowledgeScopeObject}` : '_knowledge';
+
+  function addKnowledgeScopeRule() {
+    if (!knowledgeScopePermissionDefinition || !knowledgeScopeService) return;
+    setForm((current) => {
+      const withoutBroadGrant = current.rules.filter((rule) => !(rule.service === knowledgeScopeService && rule.permission_id === knowledgeScopePermissionDefinition.id && rule.component === '_knowledge/*'));
+      if (withoutBroadGrant.some((rule) => rule.service === knowledgeScopeService && rule.permission_id === knowledgeScopePermissionDefinition.id && rule.component === knowledgeScopeComponent)) {
+        return { ...current, rules: withoutBroadGrant };
+      }
+      const scopedRule = ruleFromAccess({ service_name: knowledgeScopeService, component: knowledgeScopeComponent, verb_mask: 0, permission_id: knowledgeScopePermissionDefinition.id, requestor_mask: 1, filters: [], filter_op: 'AND' }, serviceNames);
+      return { ...current, rules: [...withoutBroadGrant, scopedRule] };
+    });
+  }
 
   function describeRule(rule: RoleAccess) {
     const verbs = VERBS.filter((verb) => rule.verb_mask & verb.bit).map((verb) => verb.method).join(',');
-    return `${rule.service_name} / ${rule.component} · ${verbs || rule.verb_mask}`;
+    return `${rule.service_name} / ${rule.component} · ${rule.permission_id ? `permission_id=${rule.permission_id}` : verbs || rule.verb_mask}`;
   }
 
   async function save() {
@@ -802,11 +861,11 @@ function RoleEditor({ open, role, copyFrom, roles, services, keyCounts, catalog,
           <Field label={t('roles.templateChoice')}>
             <Select value={templateKind} onValue={(v) => setTemplateKind(v as TemplateKind)} options={TEMPLATES.map((item) => ({ value: item.id, label: t(item.labelKey) }))} />
           </Field>
-          <label class="flex items-start gap-2 text-sm text-fg">
+          {templateKind !== 'knowledge_editor' && templateKind !== 'knowledge_manager' && <label class="flex items-start gap-2 text-sm text-fg">
             <input type="checkbox" class="mt-1 accent-brand" checked={templateAllServices} onChange={(e) => setTemplateAllServices((e.target as HTMLInputElement).checked)} />
             <span>{t('roles.templateAllDatabases')}<span class="block text-xs text-fg-muted">{t('roles.templateAllDatabasesHelp')}</span></span>
-          </label>
-          {!templateAllServices && <div class="flex flex-col gap-2">
+          </label>}
+          {(templateKind === 'knowledge_editor' || templateKind === 'knowledge_manager' || !templateAllServices) && <div class="flex flex-col gap-2">
             <Input value={templateSearch} onValue={setTemplateSearch} placeholder={t('roles.templateSearchDatabases')} aria-label={t('roles.templateSearchDatabases')} />
             <div class="max-h-36 overflow-auto flex flex-col gap-1 rounded-[6px] border border-line p-2">
               {services.filter((service) => service.name.toLowerCase().includes(templateSearch.toLowerCase())).map((service) => (
@@ -819,6 +878,7 @@ function RoleEditor({ open, role, copyFrom, roles, services, keyCounts, catalog,
               {services.length === 0 && <p class="text-xs text-fg-muted">{t('roles.templateNoDatabases')}</p>}
             </div>
           </div>}
+          {(templateKind === 'knowledge_editor' || templateKind === 'knowledge_manager') && <Notice tone="info">{t('roles.knowledgeTemplateScopeHelp')}</Notice>}
           {templateKind === 'ai_sql' && <Notice tone="warn">{t('roles.templateAISQLRisk')}</Notice>}
           {templateKind === 'full' && <Notice tone="warn">{t('roles.templateFullRisk')}</Notice>}
           {templateError && <p class="text-sm text-bad" role="alert">{templateError}</p>}
@@ -833,6 +893,39 @@ function RoleEditor({ open, role, copyFrom, roles, services, keyCounts, catalog,
             onChange={(rules) => setForm((current) => ({ ...current, rules: rules.map((rule) => ruleFromAccess(rule, serviceNames)) }))}
           />
         ) : <p class="text-xs text-fg-muted">{t('roles.permissionCatalogLoading')}</p>}
+
+        {knowledgeCapabilities.length > 0 && <section class="flex flex-col gap-3 rounded-[8px] border border-line p-3" aria-labelledby={`${nameId}-knowledge-scope`}>
+          <div>
+            <h3 id={`${nameId}-knowledge-scope`} class="text-sm font-semibold text-fg">{t('roles.knowledgeObjectScopeTitle')}</h3>
+            <p class="mt-1 text-xs text-fg-muted">{t('roles.knowledgeObjectScopeHelp')}</p>
+          </div>
+          <div class="grid gap-3 sm:grid-cols-3">
+            <Field label={t('roles.knowledgeObjectScopeDataSource')}>
+              <Select value={knowledgeScopeService} onValue={(value) => { setKnowledgeScopeService(value); setKnowledgeScopeObject(''); }} options={services.map((service) => ({ value: service.name, label: service.name }))} />
+            </Field>
+            <Field label={t('roles.knowledgeObjectScopePermission')}>
+              <Select value={knowledgeScopePermissionDefinition?.id || ''} onValue={setKnowledgeScopePermission} options={knowledgeCapabilities.map((permission) => ({ value: permission.id, label: locale === 'zh-CN' ? permission.name_zh : permission.name_en }))} />
+            </Field>
+            <Field label={t('roles.knowledgeObjectScopeTarget')}>
+              <Select value={knowledgeScopeObject} onValue={setKnowledgeScopeObject} options={[{ value: '', label: t('roles.knowledgeSourceScope') }, ...knowledgeScopeObjects.map((object) => ({ value: object, label: object }))]} />
+            </Field>
+          </div>
+          {tables[knowledgeScopeService] === 'loading' && <p class="text-xs text-fg-muted">{t('roles.loadingTables')}</p>}
+          <div class="flex justify-end">
+            <Button size="sm" variant="secondary" disabled={!knowledgeScopeService || !knowledgeScopePermissionDefinition} onClick={addKnowledgeScopeRule}>{t('roles.knowledgeObjectScopeAdd')}</Button>
+          </div>
+          {scopedKnowledgeRules.length > 0 && <ul class="flex flex-col gap-1 border-t border-line pt-2">
+            {scopedKnowledgeRules.map((rule) => {
+              const permission = catalog.find((item) => item.id === rule.permission_id);
+              const label = permission ? (locale === 'zh-CN' ? permission.name_zh : permission.name_en) : rule.permission_id;
+              const target = rule.component === '_knowledge' ? t('roles.knowledgeSourceScope') : rule.component.replace(/^_knowledge\//, '');
+              return <li key={rule.key} class="flex items-center justify-between gap-3 text-xs">
+                <span class="min-w-0 break-all text-fg-muted">{rule.service} · {label} · {target}</span>
+                <Button size="sm" variant="ghost" icon="trash" onClick={() => setForm((current) => ({ ...current, rules: current.rules.filter((item) => item.key !== rule.key) }))} aria-label={t('roles.removeRule', { count: rule.key })}>{t('common.remove')}</Button>
+              </li>;
+            })}
+          </ul>}
+        </section>}
 
         {roles.length > 1 && <section class="rounded-[8px] border border-line p-3">
           <Field label={t('roles.compareRole')}>
@@ -940,6 +1033,15 @@ function RuleEditor({ index, rule, services, tables, onChange, onRemove }: {
   return (
     <fieldset class="rounded-[8px] border border-line bg-panel-2/40 p-4 flex flex-col gap-4 min-w-0">
       <legend class="sr-only">{t('roles.ruleNumber', { count: index + 1 })}</legend>
+      {rule.permission_id && <p class="text-xs text-fg-muted">
+        {t('roles.permissionSpecificRule')} <code class="font-mono">permission_id={rule.permission_id}</code>. {t('roles.permissionSpecificRuleHelp')}
+      </p>}
+      {rule.permission_id ? (
+        <div class="grid gap-3 sm:grid-cols-2">
+          <Field label={t('roles.database')}><code class="font-mono text-sm">{rule.service}</code></Field>
+          <Field label={t('roles.tables')}><code class="font-mono text-sm">{rule.component}</code></Field>
+        </div>
+      ) : (
       <div class="grid gap-3 sm:grid-cols-2">
         <div class="flex flex-col gap-2 min-w-0">
           <Field label={t('roles.database')} htmlFor={dbId}>
@@ -987,7 +1089,15 @@ function RuleEditor({ index, rule, services, tables, onChange, onRemove }: {
           )}
         </Field>
       </div>
+      )}
 
+      {rule.permission_id ? (
+        <div class="flex justify-end">
+          <Button size="sm" variant="ghost" icon="trash" onClick={onRemove} aria-label={t('roles.removeRule', { count: index + 1 })} class="hover:!text-bad">
+            {t('common.remove')}
+          </Button>
+        </div>
+      ) : (
       <div class="flex flex-col gap-2">
         <span class="text-sm font-medium text-fg" id={`${dbId}-lvl`}>
           {t('roles.access')}
@@ -1036,6 +1146,7 @@ function RuleEditor({ index, rule, services, tables, onChange, onRemove }: {
           </p>
         )}
       </div>
+      )}
     </fieldset>
   );
 }
@@ -1079,7 +1190,7 @@ function Preview({ form, t }: { form: RoleForm; t: TranslationFunction }) {
       <ul class="flex flex-col gap-1 text-sm text-fg-muted">
         {access.map((a, i) => (
           <li key={i} class="flex gap-2">
-            <Icon name={a.verb_mask === 0 || componentMatchesNothing(a.component) ? 'alert' : 'check'} size={14} class={`mt-[3px] shrink-0 ${a.verb_mask === 0 || componentMatchesNothing(a.component) ? 'text-warn' : 'text-ok'}`} />
+            <Icon name={!a.permission_id && a.verb_mask === 0 || componentMatchesNothing(a.component) ? 'alert' : 'check'} size={14} class={`mt-[3px] shrink-0 ${!a.permission_id && a.verb_mask === 0 || componentMatchesNothing(a.component) ? 'text-warn' : 'text-ok'}`} />
             <span>{ruleSentence(a, t)}</span>
           </li>
         ))}

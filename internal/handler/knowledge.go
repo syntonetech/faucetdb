@@ -30,10 +30,11 @@ const knowledgeRequestLimit = 1 << 20
 type KnowledgeHandler struct {
 	store    *config.Store
 	registry *connector.Registry
+	enforcer *rbac.Enforcer
 }
 
 func NewKnowledgeHandler(store *config.Store, registry *connector.Registry) *KnowledgeHandler {
-	return &KnowledgeHandler{store: store, registry: registry}
+	return &KnowledgeHandler{store: store, registry: registry, enforcer: rbac.NewEnforcer(store)}
 }
 
 func (h *KnowledgeHandler) List(w http.ResponseWriter, r *http.Request) {
@@ -45,9 +46,55 @@ func (h *KnowledgeHandler) List(w http.ResponseWriter, r *http.Request) {
 	if limit < 1 || limit > 200 {
 		limit = 50
 	}
-	f := knowledge.ListFilter{Kind: r.URL.Query().Get("kind"), State: r.URL.Query().Get("state"), ReviewStatus: r.URL.Query().Get("review_status"), Locale: r.URL.Query().Get("locale"), Target: r.URL.Query().Get("target"), Query: r.URL.Query().Get("q"), Limit: limit, Offset: queryInt(r, "offset", 0)}
+	offset := queryInt(r, "offset", 0)
+	if offset < 0 || offset > 1_000_000 {
+		writeError(w, http.StatusBadRequest, "offset must be between 0 and 1,000,000")
+		return
+	}
+	f := knowledge.ListFilter{Kind: r.URL.Query().Get("kind"), State: r.URL.Query().Get("state"), ReviewStatus: r.URL.Query().Get("review_status"), Locale: r.URL.Query().Get("locale"), Target: r.URL.Query().Get("target"), Query: r.URL.Query().Get("q"), Limit: limit, Offset: offset}
 	if len([]rune(f.Query)) > 256 {
 		writeError(w, http.StatusBadRequest, "search query cannot exceed 256 characters")
+		return
+	}
+	if !actor.IsAdmin {
+		filtered := f
+		filtered.Limit, filtered.Offset = 500, 0
+		items := make([]knowledge.Record, 0, limit)
+		authorizedCount, rawOffset, rawTotal := 0, 0, 0
+		const scanLimit = 1_000_000
+		for rawOffset < scanLimit {
+			filtered.Offset = rawOffset
+			page, total, err := h.store.ListKnowledge(r.Context(), service.ID, filtered)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "failed to list business knowledge")
+				return
+			}
+			rawTotal = total
+			for _, item := range page {
+				published := item.ReviewStatus == "verified" && item.State == "current" && item.Exposure == "available" && !itemCanBeReadUnpublished(item)
+				permission := "knowledge.read_unpublished"
+				if published {
+					permission = "knowledge.read"
+				}
+				if !h.knowledgeAllowed(r, service, permission, nil, &item) {
+					continue
+				}
+				if authorizedCount >= offset && len(items) < limit {
+					items = append(items, item)
+				}
+				authorizedCount++
+			}
+			rawOffset += len(page)
+			if len(page) == 0 || rawOffset >= total || len(page) < filtered.Limit {
+				break
+			}
+		}
+		if rawOffset >= scanLimit && rawOffset < rawTotal {
+			writeError(w, http.StatusRequestEntityTooLarge, "knowledge list scope exceeds the safe scan limit; narrow it with filters")
+			return
+		}
+		visibleOffset := min(offset, authorizedCount)
+		writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": authorizedCount, "limit": limit, "offset": visibleOffset, "has_more": visibleOffset+len(items) < authorizedCount})
 		return
 	}
 	items, total, err := h.store.ListKnowledge(r.Context(), service.ID, f)
@@ -56,11 +103,10 @@ func (h *KnowledgeHandler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": total, "limit": limit, "offset": max(0, f.Offset), "has_more": f.Offset+len(items) < total})
-	_ = actor
 }
 
 func (h *KnowledgeHandler) Get(w http.ResponseWriter, r *http.Request) {
-	service, _, ok := h.serviceAndActor(w, r)
+	service, actor, ok := h.serviceAndActor(w, r)
 	if !ok {
 		return
 	}
@@ -78,6 +124,16 @@ func (h *KnowledgeHandler) Get(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to read business knowledge")
 		return
 	}
+	if !actor.IsAdmin {
+		permission := "knowledge.read_unpublished"
+		if item.ReviewStatus == "verified" && item.State == "current" && item.Exposure == "available" && !itemCanBeReadUnpublished(*item) {
+			permission = "knowledge.read"
+		}
+		if !h.knowledgeAllowed(r, service, permission, nil, item) {
+			writeError(w, http.StatusNotFound, "knowledge item not found")
+			return
+		}
+	}
 	writeJSON(w, http.StatusOK, item)
 }
 
@@ -93,6 +149,9 @@ func (h *KnowledgeHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !h.authorizeKnowledgeKeyNamespace(w, r, service) {
+		return
+	}
 	var req knowledgeWriteRequest
 	if !h.decodeRequest(w, r, knowledgeRequestLimit, &req) {
 		return
@@ -105,12 +164,27 @@ func (h *KnowledgeHandler) Create(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "invalid knowledge item", "issues": []knowledge.ValidationIssue{{Pointer: "/item", Message: err.Error()}}})
 		return
 	}
+	if !h.authorizeKnowledge(w, r, service, "knowledge.create", &req.Item, nil) {
+		return
+	}
+	if req.Approve && !h.authorizeKnowledge(w, r, service, "knowledge.publish", &req.Item, nil) {
+		return
+	}
 	fingerprints, state, err := h.validateTargets(r.Context(), service, req.Item)
 	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	item, err := h.store.CreateKnowledge(r.Context(), service.ID, req.Item, fingerprints, actor.AdminID, req.Approve, req.ReviewNote, state)
+	identity := knowledgeActor(actor)
+	required := []string{"knowledge.create", rbac.KnowledgeKeyNamespacePermissionID}
+	if req.Approve {
+		required = append(required, "knowledge.publish")
+	}
+	item, err := h.store.CreateKnowledgeAuthorized(r.Context(), service.ID, req.Item, fingerprints, identity, h.knowledgeAuthorization(service.Name, required, req.Item), req.Approve, req.ReviewNote, state)
+	if errors.Is(err, config.ErrKnowledgeActorUnauthorized) || errors.Is(err, config.ErrKnowledgeActorInactive) || errors.Is(err, config.ErrKnowledgeActorChanged) {
+		writeError(w, http.StatusForbidden, "knowledge access denied")
+		return
+	}
 	if errors.Is(err, config.ErrKnowledgeConflict) || strings.Contains(strings.ToLower(fmt.Sprint(err)), "unique") {
 		writeError(w, http.StatusConflict, "knowledge natural key already exists")
 		return
@@ -127,9 +201,25 @@ func (h *KnowledgeHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !h.authorizeKnowledgeKeyNamespace(w, r, service) {
+		return
+	}
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil || id <= 0 {
 		writeError(w, http.StatusBadRequest, "invalid knowledge id")
+		return
+	}
+	old, err := h.store.GetKnowledge(r.Context(), service.ID, id)
+	if errors.Is(err, config.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "knowledge item not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to read business knowledge")
+		return
+	}
+	if !h.knowledgeAllowed(r, service, "knowledge.update", nil, old) {
+		writeError(w, http.StatusNotFound, "knowledge item not found")
 		return
 	}
 	var req knowledgeWriteRequest
@@ -144,8 +234,18 @@ func (h *KnowledgeHandler) Update(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "revision is required")
 		return
 	}
+	if req.Revision != old.Revision {
+		writeError(w, http.StatusConflict, "revision conflict; reload and preview the change")
+		return
+	}
 	if err := validateOne(req.Item, service); err != nil {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "invalid knowledge item", "issues": []knowledge.ValidationIssue{{Pointer: "/item", Message: err.Error()}}})
+		return
+	}
+	if !h.authorizeKnowledge(w, r, service, "knowledge.update", &req.Item, nil) {
+		return
+	}
+	if req.Approve && !h.authorizeKnowledge(w, r, service, "knowledge.publish", &req.Item, nil) {
 		return
 	}
 	fingerprints, state, err := h.validateTargets(r.Context(), service, req.Item)
@@ -153,7 +253,16 @@ func (h *KnowledgeHandler) Update(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	item, err := h.store.UpdateKnowledge(r.Context(), service.ID, id, req.Revision, req.Item, fingerprints, actor.AdminID, req.Approve, req.ReviewNote, state)
+	identity := knowledgeActor(actor)
+	required := []string{"knowledge.update", rbac.KnowledgeKeyNamespacePermissionID}
+	if req.Approve {
+		required = append(required, "knowledge.publish")
+	}
+	item, err := h.store.UpdateKnowledgeAuthorized(r.Context(), service.ID, id, req.Revision, req.Item, fingerprints, identity, h.knowledgeAuthorization(service.Name, required, old.ExchangeItem, req.Item), req.Approve, req.ReviewNote, state)
+	if errors.Is(err, config.ErrKnowledgeActorUnauthorized) || errors.Is(err, config.ErrKnowledgeActorInactive) || errors.Is(err, config.ErrKnowledgeActorChanged) {
+		writeError(w, http.StatusForbidden, "knowledge access denied")
+		return
+	}
 	if errors.Is(err, config.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "knowledge item not found")
 		return
@@ -188,7 +297,28 @@ func (h *KnowledgeHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "revision query parameter is required")
 		return
 	}
-	err = h.store.DeleteKnowledge(r.Context(), service.ID, id, revision, actor.AdminID)
+	item, err := h.store.GetKnowledge(r.Context(), service.ID, id)
+	if errors.Is(err, config.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "knowledge item not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to read business knowledge")
+		return
+	}
+	if !h.knowledgeAllowed(r, service, "knowledge.delete", nil, item) {
+		writeError(w, http.StatusNotFound, "knowledge item not found")
+		return
+	}
+	if revision != item.Revision {
+		writeError(w, http.StatusConflict, "revision conflict; reload before deleting")
+		return
+	}
+	err = h.store.DeleteKnowledgeAuthorized(r.Context(), service.ID, id, revision, knowledgeActor(actor), h.knowledgeAuthorization(service.Name, []string{"knowledge.delete"}, item.ExchangeItem))
+	if errors.Is(err, config.ErrKnowledgeActorUnauthorized) || errors.Is(err, config.ErrKnowledgeActorInactive) || errors.Is(err, config.ErrKnowledgeActorChanged) {
+		writeError(w, http.StatusForbidden, "knowledge access denied")
+		return
+	}
 	if errors.Is(err, config.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "knowledge item not found")
 		return
@@ -205,20 +335,87 @@ func (h *KnowledgeHandler) Delete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *KnowledgeHandler) Export(w http.ResponseWriter, r *http.Request) {
-	service, _, ok := h.serviceAndActor(w, r)
+	service, actor, ok := h.serviceAndActor(w, r)
 	if !ok {
 		return
 	}
-	limit := 10_000
-	items, total, err := h.store.ListKnowledge(r.Context(), service.ID, knowledge.ListFilter{Kind: r.URL.Query().Get("kind"), Locale: r.URL.Query().Get("locale"), Target: r.URL.Query().Get("target"), Limit: limit, Offset: 0})
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to export business knowledge")
+	if !actor.IsAdmin {
+		role, err := h.enforcer.Role(r.Context(), actor)
+		if err != nil || !roleHasKnowledgePermission(role.Access, service.Name, "knowledge.export") {
+			writeError(w, http.StatusForbidden, "knowledge export access denied")
+			return
+		}
+	}
+	defaultLimit := 10_000
+	if !actor.IsAdmin {
+		defaultLimit = 100
+	}
+	limit := queryInt(r, "limit", defaultLimit)
+	if limit < 1 || limit > 10_000 {
+		writeError(w, http.StatusBadRequest, "limit must be between 1 and 10,000")
 		return
 	}
-	if total > limit {
-		writeError(w, http.StatusRequestEntityTooLarge, "export scope exceeds 10,000 items; narrow it with kind, locale, or target filters")
+	offset := queryInt(r, "offset", 0)
+	if offset < 0 || offset > 1_000_000 {
+		writeError(w, http.StatusBadRequest, "offset must be between 0 and 1,000,000")
 		return
 	}
+	filter := knowledge.ListFilter{Kind: r.URL.Query().Get("kind"), Locale: r.URL.Query().Get("locale"), Target: r.URL.Query().Get("target"), Limit: 500}
+	items := make([]knowledge.Record, 0, min(limit, 500))
+	authorizedSeen, rawOffset, rawTotal := 0, 0, -1
+	hasMore := false
+	const scanLimit = 1_000_000
+	for rawOffset < scanLimit {
+		filter.Offset = rawOffset
+		page, total, err := h.store.ListKnowledge(r.Context(), service.ID, filter)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to export business knowledge")
+			return
+		}
+		rawTotal = total
+		if len(page) == 0 {
+			break
+		}
+		for _, item := range page {
+			if item.State == "retired" && r.URL.Query().Get("include_retired") != "true" {
+				continue
+			}
+			if !actor.IsAdmin {
+				if !h.knowledgeAllowed(r, service, "knowledge.export", nil, &item) {
+					continue
+				}
+				readPermission := "knowledge.read_unpublished"
+				if item.ReviewStatus == "verified" && item.State == "current" && item.Exposure == "available" && !itemCanBeReadUnpublished(item) {
+					readPermission = "knowledge.read"
+				}
+				if !h.knowledgeAllowed(r, service, readPermission, nil, &item) {
+					continue
+				}
+			}
+			if authorizedSeen >= offset && len(items) < limit+1 {
+				items = append(items, item)
+			}
+			authorizedSeen++
+			if authorizedSeen > offset+limit {
+				hasMore = true
+				break
+			}
+		}
+		rawOffset += len(page)
+		if hasMore || rawOffset >= total || len(page) < filter.Limit {
+			break
+		}
+	}
+	if rawOffset >= scanLimit && rawOffset < rawTotal && !hasMore {
+		writeError(w, http.StatusRequestEntityTooLarge, "export scan exceeds 1,000,000 items; narrow it with kind, locale, or target filters")
+		return
+	}
+	if len(items) > limit {
+		items = items[:limit]
+	}
+	w.Header().Set("X-Faucet-Knowledge-Offset", strconv.Itoa(offset))
+	w.Header().Set("X-Faucet-Knowledge-Limit", strconv.Itoa(limit))
+	w.Header().Set("X-Faucet-Knowledge-Has-More", strconv.FormatBool(hasMore))
 	exchange := make([]knowledge.ExchangeItem, 0, len(items))
 	for _, item := range items {
 		if item.State != "retired" || r.URL.Query().Get("include_retired") == "true" {
@@ -231,6 +428,80 @@ func (h *KnowledgeHandler) Export(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(file)
 }
 
+func (h *KnowledgeHandler) Audit(w http.ResponseWriter, r *http.Request) {
+	service, actor, ok := h.serviceAndActor(w, r)
+	if !ok {
+		return
+	}
+	if !actor.IsAdmin {
+		role, err := h.enforcer.Role(r.Context(), actor)
+		if err != nil || !roleHasKnowledgePermission(role.Access, service.Name, "knowledge.audit") {
+			writeError(w, http.StatusForbidden, "knowledge audit access denied")
+			return
+		}
+	}
+	limit := queryInt(r, "limit", 100)
+	if limit < 1 || limit > 200 {
+		limit = 100
+	}
+	beforeID := queryInt64(r, "before_id")
+	if beforeID < 0 {
+		writeError(w, http.StatusBadRequest, "before_id must be positive")
+		return
+	}
+	operation := strings.TrimSpace(r.URL.Query().Get("operation"))
+	if len([]rune(operation)) > 64 {
+		writeError(w, http.StatusBadRequest, "operation cannot exceed 64 characters")
+		return
+	}
+	naturalKey := strings.TrimSpace(r.URL.Query().Get("natural_key"))
+	if len([]rune(naturalKey)) > 256 {
+		writeError(w, http.StatusBadRequest, "natural_key cannot exceed 256 characters")
+		return
+	}
+	items := make([]config.KnowledgeAuditEntry, 0, limit)
+	cursor := beforeID
+	hasMore := false
+	for len(items) <= limit {
+		page, err := h.store.ListKnowledgeAuditAfter(r.Context(), service.ID, cursor, operation, naturalKey, 200)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to list knowledge audit")
+			return
+		}
+		if len(page) == 0 {
+			break
+		}
+		for _, entry := range page {
+			cursor = entry.ID
+			if !actor.IsAdmin {
+				if entry.KnowledgeID == nil {
+					continue
+				}
+				record, err := h.store.GetKnowledge(r.Context(), service.ID, *entry.KnowledgeID)
+				if err != nil || !h.knowledgeAllowed(r, service, "knowledge.audit", nil, record) {
+					continue
+				}
+			}
+			items = append(items, entry)
+			if len(items) > limit {
+				hasMore = true
+				break
+			}
+		}
+		if hasMore || len(page) < 200 {
+			break
+		}
+	}
+	if hasMore {
+		items = items[:limit]
+	}
+	var next any
+	if len(items) > 0 && hasMore {
+		next = items[len(items)-1].ID
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "limit": limit, "has_more": hasMore, "next_before_id": next})
+}
+
 type importPreviewRequest struct {
 	File json.RawMessage `json:"file"`
 }
@@ -239,6 +510,16 @@ func (h *KnowledgeHandler) ImportPreview(w http.ResponseWriter, r *http.Request)
 	service, actor, ok := h.serviceAndActor(w, r)
 	if !ok {
 		return
+	}
+	if !h.authorizeKnowledgeKeyNamespace(w, r, service) {
+		return
+	}
+	if !actor.IsAdmin {
+		role, err := h.enforcer.Role(r.Context(), actor)
+		if err != nil || !roleHasKnowledgePermission(role.Access, service.Name, "knowledge.import") {
+			writeError(w, http.StatusForbidden, "knowledge import access denied")
+			return
+		}
 	}
 	body, err := h.readBody(w, r, knowledge.MaxImportBytes)
 	if err != nil {
@@ -252,6 +533,16 @@ func (h *KnowledgeHandler) ImportPreview(w http.ResponseWriter, r *http.Request)
 	if err := matchServiceIdentity(file.Service, service); err != nil {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "service identity mismatch", "issues": []knowledge.ValidationIssue{{Pointer: "/service", Message: err.Error()}}})
 		return
+	}
+	// Authorize every requested target before schema introspection. Otherwise
+	// target validation can distinguish an existing but unauthorized object
+	// from a nonexistent object and expose the datasource's schema.
+	if !actor.IsAdmin {
+		for i := range file.Items {
+			if !h.authorizeKnowledge(w, r, service, "knowledge.import", &file.Items[i], nil) {
+				return
+			}
+		}
 	}
 	plan := knowledge.ImportPlan{Items: make([]knowledge.PlanItem, 0, len(file.Items))}
 	preview := make([]knowledge.ImportPreviewItem, 0, len(file.Items))
@@ -310,7 +601,21 @@ func (h *KnowledgeHandler) ImportPreview(w http.ResponseWriter, r *http.Request)
 		}
 		candidates := make([]knowledge.DuplicateCandidate, 0, len(duplicateCandidates[fingerprint])+1)
 		for _, candidate := range duplicateCandidates[fingerprint] {
-			candidates = append(candidates, candidate)
+			if actor.IsAdmin {
+				candidates = append(candidates, candidate)
+				continue
+			}
+			record, loadErr := h.store.GetKnowledge(r.Context(), service.ID, candidate.ID)
+			if loadErr != nil {
+				continue
+			}
+			readPermission := "knowledge.read_unpublished"
+			if record.ReviewStatus == "verified" && record.State == "current" && record.Exposure == "available" && !itemCanBeReadUnpublished(*record) {
+				readPermission = "knowledge.read"
+			}
+			if h.knowledgeAllowed(r, service, readPermission, nil, record) {
+				candidates = append(candidates, candidate)
+			}
 		}
 		if firstKey := firstImportKeyByFingerprint[fingerprint]; firstKey != "" {
 			candidates = append(candidates, knowledge.DuplicateCandidate{Key: firstKey, State: "in_import"})
@@ -321,12 +626,23 @@ func (h *KnowledgeHandler) ImportPreview(w http.ResponseWriter, r *http.Request)
 		entry := knowledge.PlanItem{Item: item, Fingerprints: fingerprints, State: state}
 		existing, err := h.store.GetKnowledgeByKey(r.Context(), service.ID, item.Key, item.Locale)
 		if errors.Is(err, config.ErrNotFound) {
+			if !actor.IsAdmin && !h.authorizeKnowledge(w, r, service, "knowledge.import", &item, nil) {
+				return
+			}
 			entry.Action = "create"
 			preview = append(preview, knowledge.ImportPreviewItem{Key: item.Key, Kind: item.Kind, Title: item.Title, Action: "create", Sensitivity: item.Sensitivity, Targets: item.Targets, DuplicateCandidates: candidates})
 		} else if err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to inspect existing knowledge")
 			return
 		} else {
+			if !actor.IsAdmin && !h.knowledgeAllowed(r, service, "knowledge.import", nil, existing) {
+				writeError(w, http.StatusNotFound, "import scope is not authorized")
+				return
+			}
+			entry.PreviousKind = existing.Kind
+			entry.PreviousTargets = existing.Targets
+			entry.PreviousSensitivity = existing.Sensitivity
+			entry.PreviousAdminOnly = existing.Exposure == "admin_only"
 			entry.ExistingID = existing.ID
 			entry.ExpectedRevision = existing.Revision
 			entry.ExistingHash = existing.ContentSHA256
@@ -352,7 +668,13 @@ func (h *KnowledgeHandler) ImportPreview(w http.ResponseWriter, r *http.Request)
 	}
 	sum := sha256.Sum256(body)
 	digest := hex.EncodeToString(sum[:])
-	if err := h.store.PutKnowledgePlan(r.Context(), token, service.ID, actor.AdminID, "import", digest, plan, 15*time.Minute); err != nil {
+	var planErr error
+	if actor.IsAdmin {
+		planErr = h.store.PutKnowledgePlan(r.Context(), token, service.ID, actor.AdminID, "import", digest, plan, 15*time.Minute)
+	} else {
+		planErr = h.store.PutKnowledgeKeyPlan(r.Context(), token, service.ID, actor.KeyID, actor.RoleID, "import", digest, plan, 15*time.Minute)
+	}
+	if planErr != nil {
 		writeError(w, http.StatusInternalServerError, "could not save import preview")
 		return
 	}
@@ -363,7 +685,21 @@ func (h *KnowledgeHandler) ImportPreview(w http.ResponseWriter, r *http.Request)
 			counts["duplicate_candidates"]++
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"plan_token": token, "file_sha256": digest, "expires_in_seconds": 900, "service": service.Name, "counts": counts, "items": preview, "requires_explicit_approval": true})
+	itemsResponse := any(preview)
+	response := map[string]any{"plan_token": token, "file_sha256": digest, "expires_in_seconds": 900, "service": service.Name, "counts": counts, "items": itemsResponse, "requires_explicit_approval": true}
+	if r.URL.Query().Get("_mcp_summary") == "true" {
+		const previewItems = 25
+		short := append([]knowledge.ImportPreviewItem(nil), preview[:min(previewItems, len(preview))]...)
+		for i := range short {
+			if len(short[i].DuplicateCandidates) > 5 {
+				short[i].DuplicateCandidates = short[i].DuplicateCandidates[:5]
+			}
+		}
+		response["items"] = short
+		response["item_count"] = len(preview)
+		response["items_truncated"] = len(preview) > len(short)
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 type importApplyRequest struct {
@@ -376,6 +712,9 @@ type importApplyRequest struct {
 func (h *KnowledgeHandler) ImportApply(w http.ResponseWriter, r *http.Request) {
 	service, actor, ok := h.serviceAndActor(w, r)
 	if !ok {
+		return
+	}
+	if !h.authorizeKnowledgeKeyNamespace(w, r, service) {
 		return
 	}
 	var req importApplyRequest
@@ -391,7 +730,13 @@ func (h *KnowledgeHandler) ImportApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var plan knowledge.ImportPlan
-	digest, err := h.store.GetKnowledgePlan(r.Context(), req.PlanToken, service.ID, actor.AdminID, "import", &plan)
+	var digest string
+	var err error
+	if actor.IsAdmin {
+		digest, err = h.store.GetKnowledgePlan(r.Context(), req.PlanToken, service.ID, actor.AdminID, "import", &plan)
+	} else {
+		digest, err = h.store.GetKnowledgeKeyPlan(r.Context(), req.PlanToken, service.ID, actor.KeyID, actor.RoleID, "import", &plan)
+	}
 	if errors.Is(err, config.ErrNotFound) {
 		writeError(w, http.StatusGone, "import preview expired or already applied")
 		return
@@ -404,16 +749,31 @@ func (h *KnowledgeHandler) ImportApply(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "file digest does not match the preview")
 		return
 	}
-	if err := h.store.ApplyKnowledgeImport(r.Context(), req.PlanToken, service.ID, actor.AdminID, plan, req.Approve, req.ReviewNote); errors.Is(err, config.ErrKnowledgeConflict) {
+	permissions := []string{"knowledge.import", rbac.KnowledgeKeyNamespacePermissionID}
+	if req.Approve {
+		permissions = append(permissions, "knowledge.publish")
+	}
+	items := make([]knowledge.ExchangeItem, 0, len(plan.Items)*2)
+	for _, entry := range plan.Items {
+		items = append(items, entry.Item)
+		if entry.PreviousKind != "" {
+			items = append(items, knowledge.ExchangeItem{Kind: entry.PreviousKind, Targets: entry.PreviousTargets, Sensitivity: entry.PreviousSensitivity, AdminOnly: entry.PreviousAdminOnly})
+		}
+	}
+	applyErr := h.store.ApplyKnowledgeImportAuthorized(r.Context(), req.PlanToken, service.ID, knowledgeActor(actor), h.knowledgeAuthorization(service.Name, permissions, items...), plan, req.Approve, req.ReviewNote)
+	if errors.Is(applyErr, config.ErrKnowledgeConflict) {
 		writeError(w, http.StatusConflict, "knowledge changed after preview; create a new preview")
 		return
-	} else if errors.Is(err, config.ErrNotFound) {
+	} else if errors.Is(applyErr, config.ErrNotFound) {
 		writeError(w, http.StatusGone, "import preview expired or already applied")
 		return
-	} else if strings.Contains(strings.ToLower(fmt.Sprint(err)), "unique") {
+	} else if strings.Contains(strings.ToLower(fmt.Sprint(applyErr)), "unique") {
 		writeError(w, http.StatusConflict, "knowledge natural key changed during import; create a new preview")
 		return
-	} else if err != nil {
+	} else if errors.Is(applyErr, config.ErrKnowledgeActorUnauthorized) || errors.Is(applyErr, config.ErrKnowledgeActorInactive) || errors.Is(applyErr, config.ErrKnowledgeActorChanged) {
+		writeError(w, http.StatusForbidden, "knowledge access denied")
+		return
+	} else if applyErr != nil {
 		writeError(w, http.StatusInternalServerError, "import transaction failed; no items were applied")
 		return
 	}
@@ -443,6 +803,17 @@ func (h *KnowledgeHandler) ReviewPreview(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadRequest, "action must be approve or revoke")
 		return
 	}
+	if !actor.IsAdmin {
+		permission := "knowledge.publish"
+		if req.Action == "revoke" {
+			permission = "knowledge.revoke"
+		}
+		role, err := h.enforcer.Role(r.Context(), actor)
+		if err != nil || !roleHasKnowledgePermission(role.Access, service.Name, permission) {
+			writeError(w, http.StatusForbidden, "knowledge review access denied")
+			return
+		}
+	}
 	if len([]rune(req.Query)) > 256 || len([]rune(req.TargetObject)) > 256 {
 		writeError(w, http.StatusBadRequest, "review filters cannot exceed 256 characters")
 		return
@@ -459,17 +830,41 @@ func (h *KnowledgeHandler) ReviewPreview(w http.ResponseWriter, r *http.Request)
 	scope := knowledge.ListFilter{Kind: req.Kind, State: req.State, ReviewStatus: req.ReviewStatus, Target: req.TargetObject, Query: req.Query, Limit: 10_001}
 	matchedItems := map[int64]knowledge.Record{}
 	if len(req.IDs) == 0 || hasFilters {
-		items, matchedCount, err := h.store.ListKnowledge(r.Context(), service.ID, scope)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to resolve review scope")
+		inaccessibleMatch := false
+		permission := "knowledge.publish"
+		if req.Action == "revoke" {
+			permission = "knowledge.revoke"
+		}
+		for offset := 0; ; offset += 1000 {
+			page := scope
+			page.Limit, page.Offset = 1000, offset
+			items, matchedCount, err := h.store.ListKnowledge(r.Context(), service.ID, page)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "failed to resolve review scope")
+				return
+			}
+			for _, item := range items {
+				if actor.IsAdmin {
+					matchedItems[item.ID] = item
+					continue
+				}
+				if !h.knowledgeAllowed(r, service, permission, nil, &item) {
+					inaccessibleMatch = true
+					continue
+				}
+				matchedItems[item.ID] = item
+			}
+			if offset+len(items) >= matchedCount || len(items) == 0 {
+				break
+			}
+		}
+		if inaccessibleMatch {
+			writeError(w, http.StatusNotFound, "knowledge review scope unavailable")
 			return
 		}
-		if matchedCount > 10_000 {
+		if len(matchedItems) > 10_000 {
 			writeError(w, http.StatusRequestEntityTooLarge, "review scope exceeds 10,000 items; narrow the filters")
 			return
-		}
-		for _, item := range items {
-			matchedItems[item.ID] = item
 		}
 	}
 	selected := map[int64]knowledge.Record{}
@@ -477,6 +872,10 @@ func (h *KnowledgeHandler) ReviewPreview(w http.ResponseWriter, r *http.Request)
 		selected = matchedItems
 	}
 	if len(req.IDs) > 0 {
+		permission := "knowledge.publish"
+		if req.Action == "revoke" {
+			permission = "knowledge.revoke"
+		}
 		for _, id := range req.IDs {
 			item, err := h.store.GetKnowledge(r.Context(), service.ID, id)
 			if errors.Is(err, config.ErrNotFound) {
@@ -485,6 +884,10 @@ func (h *KnowledgeHandler) ReviewPreview(w http.ResponseWriter, r *http.Request)
 			}
 			if err != nil {
 				writeError(w, http.StatusInternalServerError, "failed to load review scope")
+				return
+			}
+			if !actor.IsAdmin && !h.knowledgeAllowed(r, service, permission, nil, item) {
+				writeError(w, http.StatusNotFound, "review item not found in this service")
 				return
 			}
 			if hasFilters {
@@ -501,7 +904,7 @@ func (h *KnowledgeHandler) ReviewPreview(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	if len(selected) == 0 {
-		writeError(w, http.StatusUnprocessableEntity, "review scope matched no knowledge items")
+		writeError(w, http.StatusNotFound, "knowledge review scope unavailable")
 		return
 	}
 	ids := make([]int64, 0, len(selected))
@@ -517,12 +920,22 @@ func (h *KnowledgeHandler) ReviewPreview(w http.ResponseWriter, r *http.Request)
 		summary = append(summary, map[string]any{"id": id, "key": item.Key, "kind": item.Kind, "revision": item.Revision, "review_status": item.ReviewStatus})
 	}
 	plan := knowledge.ReviewPlan{Action: req.Action, IDs: ids, Revisions: revisions}
+	for _, id := range ids {
+		item := selected[id]
+		plan.Items = append(plan.Items, knowledge.ReviewPlanItem{ID: id, Kind: item.Kind, Targets: item.Targets, Sensitivity: item.Sensitivity, AdminOnly: item.Exposure == "admin_only"})
+	}
 	token, err := newKnowledgeToken()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not create review plan")
 		return
 	}
-	if err := h.store.PutKnowledgePlan(r.Context(), token, service.ID, actor.AdminID, "review", "", plan, 10*time.Minute); err != nil {
+	var planErr error
+	if actor.IsAdmin {
+		planErr = h.store.PutKnowledgePlan(r.Context(), token, service.ID, actor.AdminID, "review", "", plan, 10*time.Minute)
+	} else {
+		planErr = h.store.PutKnowledgeKeyPlan(r.Context(), token, service.ID, actor.KeyID, actor.RoleID, "review", "", plan, 10*time.Minute)
+	}
+	if planErr != nil {
 		writeError(w, http.StatusInternalServerError, "could not save review preview")
 		return
 	}
@@ -547,20 +960,38 @@ func (h *KnowledgeHandler) ReviewApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var plan knowledge.ReviewPlan
-	if _, err := h.store.GetKnowledgePlan(r.Context(), req.PlanToken, service.ID, actor.AdminID, "review", &plan); errors.Is(err, config.ErrNotFound) {
+	var err error
+	if actor.IsAdmin {
+		_, err = h.store.GetKnowledgePlan(r.Context(), req.PlanToken, service.ID, actor.AdminID, "review", &plan)
+	} else {
+		_, err = h.store.GetKnowledgeKeyPlan(r.Context(), req.PlanToken, service.ID, actor.KeyID, actor.RoleID, "review", &plan)
+	}
+	if errors.Is(err, config.ErrNotFound) {
 		writeError(w, http.StatusGone, "review preview expired or already applied")
 		return
 	} else if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to load review preview")
 		return
 	}
-	if err := h.store.ApplyKnowledgeReview(r.Context(), req.PlanToken, service.ID, actor.AdminID, plan); errors.Is(err, config.ErrKnowledgeConflict) {
+	permission := "knowledge.publish"
+	if plan.Action == "revoke" {
+		permission = "knowledge.revoke"
+	}
+	items := make([]knowledge.ExchangeItem, 0, len(plan.Items))
+	for _, item := range plan.Items {
+		items = append(items, knowledge.ExchangeItem{Kind: item.Kind, Targets: item.Targets, Sensitivity: item.Sensitivity, AdminOnly: item.AdminOnly})
+	}
+	applyErr := h.store.ApplyKnowledgeReviewAuthorized(r.Context(), req.PlanToken, service.ID, knowledgeActor(actor), h.knowledgeAuthorization(service.Name, []string{permission}, items...), plan)
+	if errors.Is(applyErr, config.ErrKnowledgeConflict) {
 		writeError(w, http.StatusConflict, "one or more revisions changed after preview")
 		return
-	} else if errors.Is(err, config.ErrNotFound) {
+	} else if errors.Is(applyErr, config.ErrNotFound) {
 		writeError(w, http.StatusGone, "review preview expired or already applied")
 		return
-	} else if err != nil {
+	} else if errors.Is(applyErr, config.ErrKnowledgeActorUnauthorized) || errors.Is(applyErr, config.ErrKnowledgeActorInactive) || errors.Is(applyErr, config.ErrKnowledgeActorChanged) {
+		writeError(w, http.StatusForbidden, "knowledge access denied")
+		return
+	} else if applyErr != nil {
 		writeError(w, http.StatusInternalServerError, "review transaction failed")
 		return
 	}
@@ -570,6 +1001,10 @@ func (h *KnowledgeHandler) ReviewApply(w http.ResponseWriter, r *http.Request) {
 func (h *KnowledgeHandler) DriftScan(w http.ResponseWriter, r *http.Request) {
 	service, actor, ok := h.serviceAndActor(w, r)
 	if !ok {
+		return
+	}
+	if !actor.IsAdmin {
+		writeError(w, http.StatusForbidden, "knowledge drift scans require an administrator session")
 		return
 	}
 	const pageSize = 1000
@@ -644,6 +1079,9 @@ func (h *KnowledgeHandler) Retarget(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !h.authorizeKnowledgeKeyNamespace(w, r, service) {
+		return
+	}
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
 	if err != nil || id <= 0 {
 		writeError(w, http.StatusBadRequest, "invalid knowledge id")
@@ -662,6 +1100,10 @@ func (h *KnowledgeHandler) Retarget(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to read knowledge")
 		return
 	}
+	if !h.knowledgeAllowed(r, service, "knowledge.update", nil, old) {
+		writeError(w, http.StatusNotFound, "knowledge item not found")
+		return
+	}
 	if req.Revision <= 0 || req.Revision != old.Revision {
 		writeError(w, http.StatusConflict, "revision conflict")
 		return
@@ -676,12 +1118,26 @@ func (h *KnowledgeHandler) Retarget(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": "invalid knowledge targets", "issues": []knowledge.ValidationIssue{{Pointer: "/targets", Message: err.Error()}}})
 		return
 	}
+	if !h.authorizeKnowledge(w, r, service, "knowledge.update", &item, nil) {
+		return
+	}
 	fingerprints, state, err := h.validateTargets(r.Context(), service, item)
 	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	updated, err := h.store.UpdateKnowledge(r.Context(), service.ID, id, req.Revision, item, fingerprints, actor.AdminID, req.Approve, req.ReviewNote, state)
+	required := []string{"knowledge.update", rbac.KnowledgeKeyNamespacePermissionID}
+	if req.Approve {
+		if !h.authorizeKnowledge(w, r, service, "knowledge.publish", &item, nil) {
+			return
+		}
+		required = append(required, "knowledge.publish")
+	}
+	updated, err := h.store.UpdateKnowledgeAuthorized(r.Context(), service.ID, id, req.Revision, item, fingerprints, knowledgeActor(actor), h.knowledgeAuthorization(service.Name, required, old.ExchangeItem, item), req.Approve, req.ReviewNote, state)
+	if errors.Is(err, config.ErrKnowledgeActorUnauthorized) || errors.Is(err, config.ErrKnowledgeActorInactive) || errors.Is(err, config.ErrKnowledgeActorChanged) {
+		writeError(w, http.StatusForbidden, "knowledge access denied")
+		return
+	}
 	if errors.Is(err, config.ErrKnowledgeConflict) {
 		writeError(w, http.StatusConflict, "revision conflict")
 		return
@@ -690,7 +1146,6 @@ func (h *KnowledgeHandler) Retarget(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to rebind targets")
 		return
 	}
-	_ = h.store.AuditKnowledge(r.Context(), service.ID, id, actor.AdminID, "rebind_targets", item.Key, req.Revision, updated.Revision, old.ContentSHA256, updated.ContentSHA256, map[string]any{"targets": len(req.Targets)})
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -698,11 +1153,19 @@ func validReviewNote(note string) bool { return len([]rune(note)) <= 512 }
 
 func (h *KnowledgeHandler) serviceAndActor(w http.ResponseWriter, r *http.Request) (*model.ServiceConfig, *rbac.Principal, bool) {
 	principal := rbac.PrincipalFromContext(r.Context())
-	if principal == nil || !principal.IsAdmin || principal.AdminID <= 0 {
-		writeError(w, http.StatusForbidden, "administrator session required")
+	if principal == nil || principal.IsAdmin && principal.AdminID <= 0 && !principal.TrustedLocal || !principal.IsAdmin && principal.Type != rbac.PrincipalAPIKey {
+		writeError(w, http.StatusForbidden, "knowledge access denied")
 		return nil, nil, false
 	}
-	service, err := h.store.GetServiceByName(r.Context(), chi.URLParam(r, "serviceName"))
+	serviceName := chi.URLParam(r, "serviceName")
+	if !principal.IsAdmin {
+		role, err := h.enforcer.Role(r.Context(), principal)
+		if err != nil || !roleCanSeeKnowledgeService(role.Access, serviceName) {
+			writeError(w, http.StatusForbidden, "knowledge access denied")
+			return nil, nil, false
+		}
+	}
+	service, err := h.store.GetServiceByName(r.Context(), serviceName)
 	if errors.Is(err, config.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "data source not found")
 		return nil, nil, false
@@ -712,6 +1175,205 @@ func (h *KnowledgeHandler) serviceAndActor(w http.ResponseWriter, r *http.Reques
 		return nil, nil, false
 	}
 	return service, principal, true
+}
+
+func roleCanSeeKnowledgeService(access []model.RoleAccess, service string) bool {
+	if rbac.Allowed(access, service, "_knowledge", model.VerbGet) {
+		return true
+	}
+	for _, rule := range access {
+		if rule.PermissionID != "" && rule.ServiceName == service && rbac.IsKnowledgePermissionID(rule.PermissionID) {
+			return true
+		}
+	}
+	return false
+}
+
+func roleHasKnowledgePermission(access []model.RoleAccess, service, permission string) bool {
+	for _, rule := range access {
+		component := strings.Trim(strings.TrimSpace(rule.Component), "/")
+		if rule.PermissionID == permission && rule.VerbMask == 0 && rule.ServiceName == service && (component == "" || component == "*" || component == "_knowledge" || strings.HasPrefix(component, "_knowledge/")) {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *KnowledgeHandler) authorizeKnowledge(w http.ResponseWriter, r *http.Request, service *model.ServiceConfig, permission string, item *knowledge.ExchangeItem, record *knowledge.Record) bool {
+	if h.knowledgeAllowed(r, service, permission, item, record) {
+		return true
+	}
+	writeError(w, http.StatusForbidden, "knowledge access denied")
+	return false
+}
+
+func (h *KnowledgeHandler) authorizeKnowledgeKeyNamespace(w http.ResponseWriter, r *http.Request, service *model.ServiceConfig) bool {
+	principal := rbac.PrincipalFromContext(r.Context())
+	if principal != nil && principal.IsAdmin && (principal.AdminID > 0 || principal.TrustedLocal) {
+		return true
+	}
+	role, err := h.enforcer.Role(r.Context(), principal)
+	if err == nil && rbac.AllowedKnowledgeKeyNamespace(role.Access, service.Name) {
+		return true
+	}
+	writeError(w, http.StatusForbidden, "knowledge access denied")
+	return false
+}
+
+func (h *KnowledgeHandler) knowledgeAllowed(r *http.Request, service *model.ServiceConfig, permission string, item *knowledge.ExchangeItem, record *knowledge.Record) bool {
+	if record != nil && (permission == "knowledge.read" || permission == "knowledge.read_unpublished") {
+		return h.KnowledgeReadAllowed(r.Context(), service.Name, *record, permission == "knowledge.read_unpublished")
+	}
+	principal := rbac.PrincipalFromContext(r.Context())
+	if principal != nil && principal.IsAdmin && (principal.AdminID > 0 || principal.TrustedLocal) {
+		return true
+	}
+	role, err := h.enforcer.Role(r.Context(), principal)
+	if err != nil {
+		return false
+	}
+	var sensitivity, exposure, state string
+	var targets []knowledge.Target
+	if record != nil {
+		sensitivity, exposure, state, targets = record.Sensitivity, record.Exposure, record.State, record.Targets
+	}
+	if item != nil {
+		sensitivity, targets = item.Sensitivity, item.Targets
+		if item.AdminOnly || item.Kind == "E" && len(item.Targets) == 0 {
+			exposure = "admin_only"
+		}
+	}
+	if sensitivity == "restricted" || exposure == "admin_only" || state == "stale" {
+		return false
+	}
+	components := make([]string, 0, max(1, len(targets)))
+	if len(targets) == 0 {
+		components = append(components, "_knowledge")
+	} else {
+		for _, target := range targets {
+			if target.ObjectName == "" || strings.Contains(target.ObjectName, "/") {
+				return false
+			}
+			components = append(components, "_knowledge/"+target.ObjectName)
+		}
+	}
+	for _, component := range components {
+		allowed := false
+		if permission == "knowledge.read" {
+			allowed = rbac.Allowed(role.Access, service.Name, component, model.VerbGet)
+			if allowed && component != "_knowledge" {
+				allowed = rbac.Allowed(role.Access, service.Name, "_schema/"+strings.TrimPrefix(component, "_knowledge/"), model.VerbGet)
+			}
+		} else {
+			allowed = rbac.AllowedKnowledge(role.Access, service.Name, component, permission)
+		}
+		if !allowed {
+			return false
+		}
+	}
+	return true
+}
+
+// KnowledgeReadAllowed applies the same data-source, object, sensitivity and
+// capability rules to REST and MCP knowledge reads.
+func (h *KnowledgeHandler) KnowledgeReadAllowed(ctx context.Context, service string, record knowledge.Record, unpublished bool) bool {
+	principal := rbac.PrincipalFromContext(ctx)
+	if principal != nil && principal.IsAdmin && (principal.AdminID > 0 || principal.TrustedLocal) {
+		return true
+	}
+	if record.Sensitivity == "restricted" || record.Exposure == "admin_only" || record.State == "stale" {
+		return false
+	}
+	role, err := h.enforcer.Role(ctx, principal)
+	if err != nil {
+		return false
+	}
+	components := make([]string, 0, max(1, len(record.Targets)))
+	if len(record.Targets) == 0 {
+		components = append(components, "_knowledge")
+	} else {
+		for _, target := range record.Targets {
+			if target.ObjectName == "" || strings.Contains(target.ObjectName, "/") {
+				return false
+			}
+			components = append(components, "_knowledge/"+target.ObjectName)
+		}
+	}
+	for _, component := range components {
+		if unpublished {
+			if !rbac.AllowedKnowledge(role.Access, service, component, "knowledge.read_unpublished") {
+				return false
+			}
+			continue
+		}
+		if !rbac.Allowed(role.Access, service, component, model.VerbGet) {
+			return false
+		}
+		if component != "_knowledge" && !rbac.Allowed(role.Access, service, "_schema/"+strings.TrimPrefix(component, "_knowledge/"), model.VerbGet) {
+			return false
+		}
+	}
+	return true
+}
+
+func knowledgeActor(principal *rbac.Principal) config.KnowledgeActor {
+	if principal == nil {
+		return config.KnowledgeActor{}
+	}
+	if principal.IsAdmin {
+		return config.KnowledgeActor{Type: "admin", AdminID: principal.AdminID}
+	}
+	return config.KnowledgeActor{Type: "api_key", APIKeyID: principal.KeyID, RoleID: principal.RoleID}
+}
+
+func (h *KnowledgeHandler) knowledgeAuthorization(service string, permissions []string, items ...knowledge.ExchangeItem) config.KnowledgeAuthorization {
+	return func(access []model.RoleAccess) error {
+		for _, permission := range permissions {
+			if permission == rbac.KnowledgeKeyNamespacePermissionID && !rbac.AllowedKnowledgeKeyNamespace(access, service) {
+				return config.ErrKnowledgeActorUnauthorized
+			}
+		}
+		for _, item := range items {
+			if item.AdminOnly || item.Kind == "E" && len(item.Targets) == 0 || item.Sensitivity == "restricted" {
+				return config.ErrKnowledgeActorUnauthorized
+			}
+			components := make([]string, 0, max(1, len(item.Targets)))
+			if len(item.Targets) == 0 {
+				components = append(components, "_knowledge")
+			} else {
+				for _, target := range item.Targets {
+					if target.ObjectName == "" || strings.Contains(target.ObjectName, "/") {
+						return config.ErrKnowledgeActorUnauthorized
+					}
+					components = append(components, "_knowledge/"+target.ObjectName)
+				}
+			}
+			for _, permission := range permissions {
+				if permission == rbac.KnowledgeKeyNamespacePermissionID {
+					continue
+				}
+				for _, component := range components {
+					allowed := false
+					if permission == "knowledge.read" {
+						allowed = rbac.Allowed(access, service, component, model.VerbGet)
+						if allowed && component != "_knowledge" {
+							allowed = rbac.Allowed(access, service, "_schema/"+strings.TrimPrefix(component, "_knowledge/"), model.VerbGet)
+						}
+					} else {
+						allowed = rbac.AllowedKnowledge(access, service, component, permission)
+					}
+					if !allowed {
+						return config.ErrKnowledgeActorUnauthorized
+					}
+				}
+			}
+		}
+		return nil
+	}
+}
+
+func itemCanBeReadUnpublished(item knowledge.Record) bool {
+	return item.ReviewStatus != "verified" || item.State != "current" || item.Exposure != "available" || item.ValidFrom != nil && time.Now().Before(*item.ValidFrom) || item.ValidTo != nil && !time.Now().Before(*item.ValidTo)
 }
 
 func (h *KnowledgeHandler) decodeRequest(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) bool {

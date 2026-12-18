@@ -215,8 +215,13 @@ func (s *Server) setupRouter() {
 					r.Post("/{serviceName}/{tableName}/promote", contractHandler.PromoteTable)
 				})
 
-				// Business knowledge is maintained through the existing Admin
-				// session only. MCP API keys never receive write routes.
+			})
+
+			// Business knowledge routes accept administrators and API keys. Each
+			// handler applies the dedicated knowledge permission and object scope;
+			// the generic system-management routes above remain admin-only.
+			r.Group(func(r chi.Router) {
+				r.Use(middleware.Authenticate(s.authSvc))
 				knowledgeHandler := handler.NewKnowledgeHandler(s.store, s.registry)
 				r.Route("/knowledge/service/{serviceName}", func(r chi.Router) {
 					r.Get("/items", knowledgeHandler.List)
@@ -228,6 +233,7 @@ func (s *Server) setupRouter() {
 					r.Post("/imports/validate", knowledgeHandler.ImportPreview)
 					r.Post("/imports", knowledgeHandler.ImportApply)
 					r.Get("/export", knowledgeHandler.Export)
+					r.Get("/audit", knowledgeHandler.Audit)
 					r.Post("/review/preview", knowledgeHandler.ReviewPreview)
 					r.Post("/review", knowledgeHandler.ReviewApply)
 					r.Post("/drift-scan", knowledgeHandler.DriftScan)

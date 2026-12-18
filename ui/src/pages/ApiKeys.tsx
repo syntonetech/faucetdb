@@ -43,6 +43,7 @@ interface RoleAccess {
   service_name: string;
   component: string;
   verb_mask: number;
+  permission_id?: string;
 }
 
 interface Role {

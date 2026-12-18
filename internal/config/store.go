@@ -657,8 +657,8 @@ func replaceRoleAccessTx(ctx context.Context, tx *sqlx.Tx, roleID int64, access 
 		return fmt.Errorf("delete existing role access: %w", err)
 	}
 	const insertQ = `INSERT INTO role_access
-		(role_id, service_name, component, verb_mask, requestor_mask, filters_json, filter_op)
-		VALUES (:role_id, :service_name, :component, :verb_mask, :requestor_mask, :filters_json, :filter_op)`
+		(role_id, service_name, component, verb_mask, permission_id, requestor_mask, filters_json, filter_op)
+		VALUES (:role_id, :service_name, :component, :verb_mask, :permission_id, :requestor_mask, :filters_json, :filter_op)`
 	for _, rule := range access {
 		rule.RoleID = roleID
 		if strings.TrimSpace(rule.ServiceName) == "" {
@@ -686,13 +686,14 @@ func roleAuditSnapshot(role model.Role, access []model.RoleAccess) string {
 		ServiceName   string         `json:"service_name"`
 		Component     string         `json:"component"`
 		VerbMask      int            `json:"verb_mask"`
+		PermissionID  string         `json:"permission_id,omitempty"`
 		RequestorMask int            `json:"requestor_mask"`
 		Filters       []model.Filter `json:"filters"`
 		FilterOp      string         `json:"filter_op"`
 	}
 	rules := make([]ruleSnapshot, 0, len(access))
 	for _, rule := range access {
-		rules = append(rules, ruleSnapshot{rule.ServiceName, rule.Component, rule.VerbMask, rule.RequestorMask, rule.Filters, rule.FilterOp})
+		rules = append(rules, ruleSnapshot{rule.ServiceName, rule.Component, rule.VerbMask, rule.PermissionID, rule.RequestorMask, rule.Filters, rule.FilterOp})
 	}
 	snapshot := struct {
 		Name        string         `json:"name"`
@@ -778,6 +779,7 @@ type roleAccessRow struct {
 	ServiceName   string `db:"service_name"`
 	Component     string `db:"component"`
 	VerbMask      int    `db:"verb_mask"`
+	PermissionID  string `db:"permission_id"`
 	RequestorMask int    `db:"requestor_mask"`
 	FiltersJSON   string `db:"filters_json"`
 	FilterOp      string `db:"filter_op"`
@@ -794,6 +796,7 @@ func roleAccessRowFromModel(a model.RoleAccess) (roleAccessRow, error) {
 		ServiceName:   a.ServiceName,
 		Component:     a.Component,
 		VerbMask:      a.VerbMask,
+		PermissionID:  a.PermissionID,
 		RequestorMask: a.RequestorMask,
 		FiltersJSON:   string(filtersJSON),
 		FilterOp:      a.FilterOp,
@@ -816,6 +819,7 @@ func (r roleAccessRow) toModel() (model.RoleAccess, error) {
 		ServiceName:   r.ServiceName,
 		Component:     r.Component,
 		VerbMask:      r.VerbMask,
+		PermissionID:  r.PermissionID,
 		RequestorMask: r.RequestorMask,
 		Filters:       filters,
 		FilterOp:      r.FilterOp,
@@ -836,8 +840,8 @@ func (s *Store) SetRoleAccess(ctx context.Context, roleID int64, access []model.
 	}
 
 	const insertQ = `INSERT INTO role_access
-		(role_id, service_name, component, verb_mask, requestor_mask, filters_json, filter_op)
-		VALUES (:role_id, :service_name, :component, :verb_mask, :requestor_mask, :filters_json, :filter_op)`
+		(role_id, service_name, component, verb_mask, permission_id, requestor_mask, filters_json, filter_op)
+		VALUES (:role_id, :service_name, :component, :verb_mask, :permission_id, :requestor_mask, :filters_json, :filter_op)`
 
 	for _, a := range access {
 		a.RoleID = roleID

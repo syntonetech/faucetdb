@@ -699,7 +699,7 @@ func TestPermissionCatalogUsesExistingScopedRules(t *testing.T) {
 	for _, item := range catalog {
 		byID[item.ID] = item
 	}
-	for _, id := range []string{"datasource.info", "schema.read", "data.read", "knowledge.read", "data.insert", "data.update", "data.delete", "schema.change", "sql.execute", "admin.config"} {
+	for _, id := range []string{"datasource.info", "schema.read", "data.read", "knowledge.read", "knowledge.read_unpublished", "knowledge.key_namespace", "knowledge.create", "knowledge.update", "knowledge.import", "knowledge.export", "knowledge.publish", "knowledge.revoke", "knowledge.delete", "knowledge.audit", "data.insert", "data.update", "data.delete", "schema.change", "sql.execute", "admin.config"} {
 		if _, ok := byID[id]; !ok {
 			t.Errorf("catalog is missing stable permission ID %q", id)
 		}
@@ -717,6 +717,9 @@ func TestPermissionCatalogUsesExistingScopedRules(t *testing.T) {
 	if byID["admin.config"].Grantable {
 		t.Fatal("administrator configuration must not be grantable to ordinary roles")
 	}
+	if byID[KnowledgeKeyNamespacePermissionID].ObjectScoped || byID[KnowledgeKeyNamespacePermissionID].Rules[0].Component != "_knowledge/*" {
+		t.Fatalf("natural-key namespace permission is not explicitly service-wide: %+v", byID[KnowledgeKeyNamespacePermissionID])
+	}
 	knowledgeRules := map[string]int{}
 	for _, rule := range byID["knowledge.read"].Rules {
 		knowledgeRules[rule.Component] = rule.VerbMask
@@ -726,6 +729,54 @@ func TestPermissionCatalogUsesExistingScopedRules(t *testing.T) {
 	}
 	if byID["sql.execute"].Rules[0].VerbMask != model.VerbAll {
 		t.Fatalf("raw SQL must retain its all-verbs requirement: %+v", byID["sql.execute"].Rules)
+	}
+}
+
+func TestKnowledgeCapabilitiesDoNotInheritLegacyRules(t *testing.T) {
+	legacy := []model.RoleAccess{
+		{ServiceName: "*", Component: "*", VerbMask: model.VerbAll},
+		{ServiceName: "erp", Component: "_knowledge/*", VerbMask: model.VerbAll},
+	}
+	if AllowedKnowledge(legacy, "erp", "_knowledge/orders", "knowledge.update") {
+		t.Fatal("legacy database wildcard unexpectedly granted knowledge.update")
+	}
+	if !Allowed(legacy, "erp", "_knowledge/orders", model.VerbPost) {
+		t.Fatal("generic legacy matcher behavior changed")
+	}
+
+	capability := model.RoleAccess{ServiceName: "erp", Component: "_knowledge/*", VerbMask: 0, PermissionID: "knowledge.update"}
+	if !AllowedKnowledge([]model.RoleAccess{capability}, "erp", "_knowledge/orders", "knowledge.update") {
+		t.Fatal("explicit scoped knowledge capability was not granted")
+	}
+	if AllowedKnowledge([]model.RoleAccess{capability}, "other", "_knowledge/orders", "knowledge.update") {
+		t.Fatal("knowledge capability crossed data-source boundary")
+	}
+	if AllowedKnowledge([]model.RoleAccess{{ServiceName: "*", Component: "_knowledge/*", PermissionID: "knowledge.update"}}, "erp", "_knowledge/orders", "knowledge.update") {
+		t.Fatal("knowledge capability accepted wildcard data-source scope")
+	}
+	if Allowed([]model.RoleAccess{{ServiceName: "erp", Component: "_knowledge/*", VerbMask: model.VerbAll, PermissionID: "knowledge.update"}}, "erp", "_knowledge/orders", model.VerbPost) {
+		t.Fatal("knowledge capability leaked into the generic database matcher")
+	}
+	if AllowedKnowledge([]model.RoleAccess{capability}, "erp", "_knowledge/orders", "knowledge.unknown") {
+		t.Fatal("unknown knowledge capability was granted")
+	}
+}
+
+func TestKnowledgeKeyNamespaceRequiresExactServiceWideRule(t *testing.T) {
+	grant := model.RoleAccess{ServiceName: "erp", Component: "_knowledge/*", PermissionID: KnowledgeKeyNamespacePermissionID}
+	if !AllowedKnowledgeKeyNamespace([]model.RoleAccess{grant}, "erp") {
+		t.Fatal("exact service-wide namespace permission was not accepted")
+	}
+	for name, rule := range map[string]model.RoleAccess{
+		"object scope":     {ServiceName: "erp", Component: "_knowledge/orders", PermissionID: KnowledgeKeyNamespacePermissionID},
+		"service wildcard": {ServiceName: "*", Component: "_knowledge/*", PermissionID: KnowledgeKeyNamespacePermissionID},
+		"generic wildcard": {ServiceName: "erp", Component: "*", PermissionID: KnowledgeKeyNamespacePermissionID},
+		"nonzero verb":     {ServiceName: "erp", Component: "_knowledge/*", VerbMask: model.VerbGet, PermissionID: KnowledgeKeyNamespacePermissionID},
+		"wrong capability": {ServiceName: "erp", Component: "_knowledge/*", PermissionID: "knowledge.create"},
+	} {
+		if AllowedKnowledgeKeyNamespace([]model.RoleAccess{rule}, "erp") {
+			t.Errorf("%s rule granted service-wide natural-key access", name)
+		}
 	}
 }
 
