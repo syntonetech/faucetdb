@@ -90,7 +90,7 @@ try {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'faucet.yaml.example') -Destination $stageDir
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'WINDOWS-DEPLOYMENT-syntone67.md') -Destination (Join-Path $stageDir 'WINDOWS-DEPLOYMENT.md')
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'UPGRADE-AND-ROLLBACK-syntone67.md') -Destination (Join-Path $stageDir 'UPGRADE-AND-ROLLBACK.md')
-        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Agent-Knowledge-Maintenance-syntone67.md'),(Join-Path $PSScriptRoot 'Agent知识维护手册-syntone67.md'),(Join-Path $buildRoot 'internal\knowledge\Faucet-Business-Knowledge-1.0.0.schema.json'),(Join-Path $buildRoot 'internal\knowledge\Faucet-Business-Knowledge-1.0.0.example.json') -Destination $stageDir
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Agent-Knowledge-Maintenance-syntone67.md'),(Join-Path $PSScriptRoot 'Agent-Knowledge-Maintenance.zh-CN.md'),(Join-Path $buildRoot 'internal\knowledge\Faucet-Business-Knowledge-1.0.0.schema.json'),(Join-Path $buildRoot 'internal\knowledge\Faucet-Business-Knowledge-1.0.0.example.json') -Destination $stageDir
         Copy-Item -LiteralPath (Join-Path $buildRoot 'LICENSE'),(Join-Path $PSScriptRoot 'Start.bat'),(Join-Path $PSScriptRoot 'web.config'),(Join-Path $PSScriptRoot 'nginx-faucet.conf') -Destination $stageDir
         [IO.File]::WriteAllText((Join-Path $stageDir 'git-commit.txt'), "$commit`r`n", [Text.UTF8Encoding]::new($false))
 
