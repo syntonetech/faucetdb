@@ -5,6 +5,7 @@ import { Button, ButtonLink, CopyButton, EmptyState, Field, Input, Notice, PageH
 import { apiFetch, errorMessage } from '../hooks/useApi';
 import { engineForDriver } from '../lib/drivers';
 import { serverOrigin, shellQuote } from '../lib/format';
+import { publicMCPEndpoint } from '../lib/mcp-endpoint';
 import { useI18n } from '../i18n/provider';
 
 /* Response of GET /api/v1/system/mcp (SystemHandler.MCPInfo). */
@@ -222,7 +223,7 @@ export function MCP() {
   // This page is rendered in the browser that will use the endpoint. Its
   // origin is authoritative for the public scheme and host, even when a
   // reverse proxy does not forward trusted external request metadata.
-  const url = `${origin}/mcp`;
+  const url = publicMCPEndpoint(origin);
   const key = apiKey.trim() || KEY_PLACEHOLDER;
   const samples = clientSamples(url, origin, key, t);
 
