@@ -24,3 +24,29 @@ func TestPermissionCatalogMCPToolsAreAlwaysArrays(t *testing.T) {
 		}
 	}
 }
+
+func TestPermissionCatalogBusinessMetadataIsComplete(t *testing.T) {
+	knownCategories := map[string]bool{
+		"datasource": true, "structure": true, "query": true, "knowledge_read": true,
+		"knowledge_write": true, "knowledge_manage": true, "knowledge_publish": true,
+		"write": true, "admin": true,
+	}
+	seen := make(map[string]bool)
+	for _, permission := range PermissionCatalog() {
+		if permission.ID == "" || permission.NameZH == "" || permission.NameEN == "" || permission.DescriptionZH == "" || permission.DescriptionEN == "" {
+			t.Errorf("permission catalog entry is missing a business name or description: %+v", permission)
+		}
+		if !knownCategories[permission.Category] {
+			t.Errorf("permission %q has an untranslated or unknown category %q", permission.ID, permission.Category)
+		}
+		seen[permission.Category] = true
+		if permission.Rules == nil {
+			t.Errorf("permission %q has no initialized rule mapping", permission.ID)
+		}
+	}
+	for category := range knownCategories {
+		if !seen[category] {
+			t.Errorf("expected at least one registered permission in category %q", category)
+		}
+	}
+}

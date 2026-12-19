@@ -2,8 +2,19 @@ import { useMemo, useState } from 'preact/hooks';
 import type { ServiceRecord } from './ConnectionForm';
 import { Input } from './ui';
 import { useI18n } from '../i18n/provider';
-import { grants, isExactCatalogRule, permissionCoverage, rewriteRules } from '../lib/permission-matrix';
-import type { CatalogRule, CatalogRoleAccess, PermissionDefinition } from '../lib/permission-matrix';
+import {
+  classifyRule,
+  grants,
+  isExactCatalogRule,
+  permissionCategoryLabel,
+  permissionCoverage,
+  permissionDescription,
+  permissionName,
+  permissionRuleReason,
+  permissionRuleOperations,
+  rewriteRules,
+} from '../lib/permission-catalog';
+import type { CatalogRule, CatalogRoleAccess, PermissionDefinition } from '../lib/permission-catalog';
 
 const VERBS = [
   { bit: 1, name: 'GET' },
@@ -21,10 +32,6 @@ function describeCatalogRule(rule: CatalogRule): string {
   return rule.permission_id
     ? `${rule.component} · permission_id=${rule.permission_id}`
     : `${rule.component} · ${verbNames(rule.verb_mask)}`;
-}
-
-function permissionName(permission: PermissionDefinition, locale: string): string {
-  return locale === 'zh-CN' ? permission.name_zh : permission.name_en;
 }
 
 export function PermissionMatrix({ services, catalog, access, onChange }: {
@@ -85,7 +92,7 @@ export function PermissionMatrix({ services, catalog, access, onChange }: {
       {categories.map(([category, items]) => (
         <details key={category} class="rounded-[8px] border border-line bg-panel-2/30">
           <summary class="cursor-pointer px-3 py-2 text-sm font-semibold text-fg select-none">
-            {t(`roles.permissionCategory.${category}`)} <span class="font-normal text-fg-muted">({items.length})</span>
+            {permissionCategoryLabel(category, locale, t)} <span class="font-normal text-fg-muted">({items.length})</span>
           </summary>
           <div class="overflow-x-auto border-t border-line">
             <table class="w-full border-collapse text-xs">
@@ -98,7 +105,7 @@ export function PermissionMatrix({ services, catalog, access, onChange }: {
                       <details class="mt-1 font-normal">
                         <summary class="cursor-pointer text-brand">{t('roles.permissionDetails')}</summary>
                         <div class="absolute z-20 mt-1 max-w-sm rounded border border-line-strong bg-panel p-3 text-xs text-fg shadow-lg">
-                          <p>{locale === 'zh-CN' ? permission.description_zh : permission.description_en}</p>
+                          <p>{permissionDescription(permission, locale)}</p>
                           {permission.operations.length > 0 && <p class="mt-1 text-fg-muted">{t('roles.permissionOperations')}: {permission.operations.join(', ')}</p>}
                           {permission.rules.length > 0 && <div class="mt-1"><p class="text-fg-muted">{t('roles.permissionRawRules')}:</p>{permission.rules.map((rule) => <code key={`${rule.component}-${rule.verb_mask}-${rule.permission_id || ''}`} class="block font-mono">{describeCatalogRule(rule)}</code>)}</div>}
                           {(permission.mcp_tools ?? []).length > 0 && <p class="mt-1 text-fg-muted">{t('roles.permissionMCPTools')}: {(permission.mcp_tools ?? []).join(', ')}</p>}
@@ -155,8 +162,33 @@ export function PermissionMatrix({ services, catalog, access, onChange }: {
       <p class="text-xs text-fg-muted">{t('roles.permissionCustomNotice')}</p>
       {customRules.length > 0 && <details class="rounded-[8px] border border-line px-3 py-2">
         <summary class="cursor-pointer text-sm font-medium text-fg">{t('roles.permissionCustomRules', { count: customRules.length })}</summary>
-        <ul class="mt-2 flex flex-col gap-1">
-          {customRules.map((rule, index) => <li key={`custom-${index}`}><code class="break-all font-mono text-xs text-fg-muted">{rule.service_name} / {rule.component} · {rule.permission_id ? `permission_id=${rule.permission_id}` : verbNames(rule.verb_mask)}</code></li>)}
+        <ul class="mt-2 flex flex-col gap-2">
+          {customRules.map((rule, index) => {
+            const mapping = classifyRule(rule, catalog);
+            const reason = permissionRuleReason(mapping, locale, t);
+            const recognizedNames = mapping.permissions.map((permission) => permissionName(permission, locale));
+            const recognizedDescription = mapping.permissions.map((permission) => permissionDescription(permission, locale)).join(' ');
+            return <li key={`custom-${index}`} class="rounded border border-line p-2 text-xs">
+              <div class="flex flex-wrap items-center gap-2">
+                <strong class="text-fg">{mapping.recognition === 'custom' ? t('roles.customRuleName') : recognizedNames.join(' / ')}</strong>
+                <span class="rounded bg-panel px-1.5 py-0.5">{mapping.permissions.length === 0 ? t('roles.customRulesCategory') : mapping.permissions.map((permission) => permissionCategoryLabel(permission.category, locale, t)).join(' / ')}</span>
+                <span class="rounded bg-panel-2 px-1.5 py-0.5">{t(mapping.recognition === 'custom' ? 'roles.ruleUnidentified' : mapping.recognition === 'readonly' ? 'roles.ruleReadonly' : 'roles.ruleRecognized')}</span>
+              </div>
+              <p class="mt-1 text-fg-muted">{mapping.recognition === 'custom' ? t('roles.customRuleDescription') : recognizedDescription}</p>
+              {reason && <p class="mt-1 text-warn">{reason}</p>}
+              <details class="mt-1">
+                <summary class="cursor-pointer text-brand">{t('roles.ruleTechnicalDetails')}</summary>
+                <dl class="mt-1 grid grid-cols-[auto_1fr] gap-x-2 gap-y-1 break-all">
+                  <dt>{t('roles.ruleDataSource')}</dt><dd>{rule.service_name}</dd>
+                  <dt>{t('roles.ruleRawPath')}</dt><dd><code>{rule.component}</code></dd>
+                  <dt>{t('roles.ruleOperations')}</dt><dd>{permissionRuleOperations(rule).join(', ') || t('roles.ruleNoHttpOperations')}</dd>
+                  <dt>Permission ID</dt><dd>{rule.permission_id || '—'}</dd>
+                  <dt>{t('roles.ruleEditable')}</dt><dd>{mapping.recognition === 'editable' ? t('common.yes') : t('common.no')}</dd>
+                  <dt>{t('roles.ruleIdentified')}</dt><dd>{mapping.recognition === 'custom' ? t('common.no') : t('common.yes')}</dd>
+                </dl>
+              </details>
+            </li>;
+          })}
         </ul>
       </details>}
     </section>

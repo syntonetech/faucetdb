@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { grants, isExactCatalogRule, permissionCoverage, rewriteRules } from '../permission-matrix.ts';
+import { grants, isExactCatalogRule, permissionCoverage, rewriteRules } from '../permission-catalog.ts';
 
 const createPermission = {
   id: 'knowledge.create',
@@ -50,7 +50,7 @@ test('key namespace coverage is service-wide and emits only its dedicated permis
   const serviceRule = { service_name: 'erp', component: '_knowledge/*', verb_mask: 0, permission_id: 'knowledge.key_namespace' };
   const objectRule = { ...serviceRule, component: '_knowledge/orders' };
   assert.equal(permissionCoverage([serviceRule], 'erp', keyNamespacePermission), 'complete');
-  assert.equal(permissionCoverage([objectRule], 'erp', keyNamespacePermission), 'partial');
+  assert.equal(permissionCoverage([objectRule], 'erp', keyNamespacePermission), 'none');
   assert.deepEqual(rewriteRules([], services, [keyNamespacePermission], new Set(['erp\0knowledge.key_namespace'])), [
     { service_name: 'erp', component: '_knowledge/*', verb_mask: 0, permission_id: 'knowledge.key_namespace', requestor_mask: 1, filters: [], filter_op: 'AND' },
   ]);

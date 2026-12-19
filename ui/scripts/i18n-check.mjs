@@ -25,6 +25,21 @@ function placeholders(value) {
 
 const flat = Object.fromEntries(Object.entries(locales).map(([lng, value]) => [lng, flatten(value)]));
 const errors = [];
+const permissionCategories = ['datasource', 'structure', 'query', 'knowledge', 'knowledge_read', 'knowledge_write', 'knowledge_manage', 'knowledge_publish', 'write', 'admin'];
+const permissionCatalogKeys = [
+  ...permissionCategories.map((category) => `roles.permissionCategory.${category}`),
+  'roles.ruleReasonInvalidMapping',
+  'roles.ruleReasonCatalogReadonly',
+  'roles.ruleReasonAdvancedConstraints',
+];
+for (const key of permissionCatalogKeys) {
+  for (const locale of ['en-US', 'zh-CN']) {
+    const value = flat[locale].get(key);
+    if (typeof value !== 'string' || !value.trim() || value === key || value.includes('roles.permissionCategory.')) {
+      errors.push(`${locale} has no safe business label for ${key}`);
+    }
+  }
+}
 for (const [key, value] of flat['en-US']) {
   if (!flat['zh-CN'].has(key)) errors.push(`zh-CN is missing ${key}`);
   else if (JSON.stringify(placeholders(value)) !== JSON.stringify(placeholders(flat['zh-CN'].get(key)))) errors.push(`Interpolation mismatch: ${key}`);

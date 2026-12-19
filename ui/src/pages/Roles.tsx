@@ -25,7 +25,17 @@ import type { TranslationFunction } from '../i18n';
 import { buildTemplateAccess } from '../lib/role-templates';
 import type { PermissionTemplate } from '../lib/role-templates';
 import { PermissionMatrix } from '../components/PermissionMatrix';
-import type { PermissionDefinition } from '../lib/permission-matrix';
+import { PermissionComparison } from '../components/PermissionComparison';
+import {
+  classifyRule,
+  permissionCategoryLabel,
+  permissionCoverage,
+  permissionDescription,
+  permissionName,
+  permissionRuleReason,
+  permissionRuleOperations,
+} from '../lib/permission-catalog';
+import type { PermissionDefinition } from '../lib/permission-catalog';
 
 /* ------------------------------------------------------------------ Model */
 
@@ -716,9 +726,6 @@ function RoleEditor({ open, role, copyFrom, roles, services, keyCounts, catalog,
   const associatedKeyCount = role ? keyCounts.get(role.id)?.total || 0 : 0;
   const comparisonRole = roles.find((item) => String(item.id) === compareRoleId);
   const comparisonRules = comparisonRole?.access || [];
-  const comparisonKeys = new Set(comparisonRules.map(ruleKey));
-  const compareAdded = proposedAccess.filter((rule) => !comparisonKeys.has(ruleKey(rule)));
-  const compareRemoved = comparisonRules.filter((rule) => !proposedKeys.has(ruleKey(rule)));
   const knowledgeCapabilities = catalog.filter((permission) => permission.grantable && permission.object_scoped === true && permission.rules.some((rule) => !!rule.permission_id));
   const knowledgeScopePermissionDefinition = knowledgeCapabilities.find((permission) => permission.id === knowledgeScopePermission) || knowledgeCapabilities[0];
   const knowledgeScopeObjects = Array.isArray(tables[knowledgeScopeService]) ? tables[knowledgeScopeService] as string[] : [];
@@ -929,11 +936,17 @@ function RoleEditor({ open, role, copyFrom, roles, services, keyCounts, catalog,
 
         {roles.length > 1 && <section class="rounded-[8px] border border-line p-3">
           <Field label={t('roles.compareRole')}>
-            <Select value={compareRoleId} onValue={setCompareRoleId} options={[{ value: '', label: t('roles.compareChoose') }, ...roles.filter((item) => item.id !== role?.id).map((item) => ({ value: String(item.id), label: item.name }))]} />
+            <Select aria-label={t('roles.compareRole')} value={compareRoleId} onValue={setCompareRoleId} options={[{ value: '', label: t('roles.compareChoose') }, ...roles.filter((item) => item.id !== role?.id).map((item) => ({ value: String(item.id), label: item.name }))]} />
           </Field>
-          {comparisonRole && <div class="mt-2 grid gap-2 sm:grid-cols-2 text-xs">
-            <div><p class="font-medium text-ok">{t('roles.compareOnlyThis', { name: role?.name || form.name || t('roles.createRole') })} ({compareAdded.length})</p>{compareAdded.map((rule, index) => <code key={`ca${index}`} class="block break-all text-fg-muted">{describeRule(rule)}</code>)}</div>
-            <div><p class="font-medium text-warn">{t('roles.compareOnlyOther', { name: comparisonRole.name })} ({compareRemoved.length})</p>{compareRemoved.map((rule, index) => <code key={`cr${index}`} class="block break-all text-fg-muted">{describeRule(rule)}</code>)}</div>
+          {comparisonRole && <div class="mt-3">
+            <PermissionComparison
+              services={services}
+              catalog={catalog}
+              currentAccess={form.is_active ? proposedAccess : []}
+              currentName={`${role?.name || form.name || t('roles.createRole')}${form.is_active ? '' : ` (${t('roles.inactiveStatus')})`}`}
+              otherAccess={comparisonRole.is_active ? comparisonRules : []}
+              otherName={`${comparisonRole.name}${comparisonRole.is_active ? '' : ` (${t('roles.inactiveStatus')})`}`}
+            />
           </div>}
         </section>}
 
@@ -965,9 +978,19 @@ function RoleEditor({ open, role, copyFrom, roles, services, keyCounts, catalog,
                 key={r.key}
                 index={i}
                 rule={r}
+                mapping={classifyRule(ruleToAccess(r), catalog)}
+                locale={locale}
                 services={services}
                 tables={!r.servicePattern && !isAll(r.service) ? tables[r.service.trim()] : undefined}
-                onChange={(patch) => patchRule(r.key, patch)}
+                onChange={(patch) => {
+                  const currentMapping = classifyRule(ruleToAccess(r), catalog);
+                  const nextMapping = classifyRule(ruleToAccess({ ...r, ...patch }), catalog);
+                  if (currentMapping.recognition !== 'readonly' && nextMapping.recognition === 'readonly') {
+                    toast(t('roles.rawRuleEditReadonly'), 'bad');
+                    return;
+                  }
+                  patchRule(r.key, patch);
+                }}
                 onRemove={() => setForm({ ...form, rules: form.rules.filter((x) => x.key !== r.key) })}
               />
             ))
@@ -979,7 +1002,7 @@ function RoleEditor({ open, role, copyFrom, roles, services, keyCounts, catalog,
 
         <details class="pt-3 border-t border-line">
           <summary class="cursor-pointer text-sm font-semibold text-fg">{t('roles.previewTitle')}</summary>
-          <Preview form={form} t={t} />
+          <Preview form={form} services={services} catalog={catalog} locale={locale} t={t} />
         </details>
 
         {/* Lets Enter in a text field submit the form. */}
@@ -989,15 +1012,18 @@ function RoleEditor({ open, role, copyFrom, roles, services, keyCounts, catalog,
   );
 }
 
-function RuleEditor({ index, rule, services, tables, onChange, onRemove }: {
+function RuleEditor({ index, rule, mapping, locale, services, tables, onChange, onRemove }: {
   index: number;
   rule: RuleForm;
+  mapping: ReturnType<typeof classifyRule>;
+  locale: string;
   services: ServiceRecord[];
   tables?: string[] | 'loading' | 'error';
   onChange: (patch: Partial<RuleForm>) => void;
   onRemove: () => void;
 }) {
   const { t } = useI18n();
+  const [customEditing, setCustomEditing] = useState(false);
   const dbId = useId('rule-db');
   const patId = useId('rule-pat');
   const tblId = useId('rule-tbl');
@@ -1030,16 +1056,69 @@ function RuleEditor({ index, rule, services, tables, onChange, onRemove }: {
             ? t('roles.patternHint')
             : t('roles.tableAccessHint', { table: rule.component.trim() });
 
+  async function editCustomRule() {
+    const accepted = await confirm({
+      title: t('roles.customRuleEditConfirmTitle'),
+      body: t('roles.customRuleEditConfirmBody', { service: rule.service, path: rule.component }),
+      confirmLabel: t('roles.customRuleEditConfirmAction'),
+      danger: true,
+    });
+    if (accepted) setCustomEditing(true);
+  }
+
+  const mappedNames = mapping.permissions.map((permission) => permissionName(permission, locale));
+  const mappedDescriptions = bilingualRuleDescriptions(mapping, t);
+  const mappingReason = permissionRuleReason(mapping, locale, t);
+  if (mapping.recognition === 'readonly' && !customEditing) {
+    return <RuleSummary index={index} rule={rule} mapping={mapping} locale={locale} />;
+  }
+  if (mapping.recognition === 'custom' && !customEditing) {
+    return <RuleSummary index={index} rule={rule} mapping={mapping} locale={locale} onEdit={editCustomRule} />;
+  }
+
   return (
     <fieldset class="rounded-[8px] border border-line bg-panel-2/40 p-4 flex flex-col gap-4 min-w-0">
       <legend class="sr-only">{t('roles.ruleNumber', { count: index + 1 })}</legend>
+      <div>
+        <div class="flex flex-wrap items-center gap-2">
+          <strong class="text-sm text-fg">{mapping.recognition === 'custom' ? t('roles.customRuleName') : mappedNames.join(' / ')}</strong>
+          <span class="rounded bg-panel px-1.5 py-0.5 text-xs text-fg-muted">{mapping.recognition === 'custom' ? t('roles.ruleUnidentified') : t('roles.ruleRecognized')}</span>
+          {mapping.recognition === 'custom' && <span class="text-xs text-warn">{t('roles.customRuleEditMode')}</span>}
+        </div>
+        <div class="mt-1 flex flex-wrap gap-1">{mapping.permissions.length === 0
+          ? <span class="rounded bg-panel px-1.5 py-0.5 text-xs text-fg-muted">{t('roles.customRulesCategory')}</span>
+          : mapping.permissions.map((permission) => <span key={permission.id} class="rounded bg-panel px-1.5 py-0.5 text-xs text-fg-muted">{permissionCategoryLabel(permission.category, locale, t)}</span>)}</div>
+        {mappedDescriptions.map((description, descriptionIndex) => <p key={descriptionIndex} class="mt-1 text-xs text-fg-muted">{description}</p>)}
+      </div>
       {rule.permission_id && <p class="text-xs text-fg-muted">
         {t('roles.permissionSpecificRule')} <code class="font-mono">permission_id={rule.permission_id}</code>. {t('roles.permissionSpecificRuleHelp')}
       </p>}
+      <details class="text-xs">
+        <summary class="cursor-pointer text-brand">{t('roles.ruleTechnicalDetails')}</summary>
+        <dl class="mt-2 grid grid-cols-[auto_1fr] gap-x-2 gap-y-1 break-all">
+          <dt>{t('roles.ruleDataSource')}</dt><dd>{rule.service}</dd>
+          <dt>{t('roles.ruleRawPath')}</dt><dd><code>{rule.component || '*'}</code></dd>
+          <dt>{t('roles.ruleOperations')}</dt><dd>{permissionRuleOperations(ruleToAccess(rule)).join(', ') || t('roles.ruleNoHttpOperations')}</dd>
+          <dt>{t('roles.rulePermissionId')}</dt><dd>{rule.permission_id || '—'}</dd>
+          <dt>{t('roles.ruleSource')}</dt><dd>{mapping.recognition === 'custom' ? t('roles.ruleSourceUnmapped') : t('roles.ruleSourceCatalog')}</dd>
+          <dt>{t('roles.ruleScope')}</dt><dd>{rule.service}</dd>
+          <dt>{t('roles.ruleEditable')}</dt><dd>{customEditing || mapping.recognition === 'editable' ? t('common.yes') : t('common.no')}</dd>
+          <dt>{t('roles.ruleIdentified')}</dt><dd>{mapping.recognition === 'custom' ? t('common.no') : t('common.yes')}</dd>
+          <dt>{t('roles.ruleRequestor')}</dt><dd>{rule.requestor_mask}</dd>
+          <dt>{t('roles.ruleFilters')}</dt><dd>{rule.filters.length ? JSON.stringify(rule.filters) : t('roles.ruleNoFilters')}</dd>
+          <dt>{t('roles.ruleFilterOperator')}</dt><dd>{rule.filter_op}</dd>
+        </dl>
+        {mappingReason && <p class="mt-1 text-warn">{mappingReason}</p>}
+      </details>
       {rule.permission_id ? (
         <div class="grid gap-3 sm:grid-cols-2">
-          <Field label={t('roles.database')}><code class="font-mono text-sm">{rule.service}</code></Field>
-          <Field label={t('roles.tables')}><code class="font-mono text-sm">{rule.component}</code></Field>
+          <Field label={t('roles.ruleDataSource')}>
+            {rule.servicePattern || customEditing ? <Input mono value={rule.service} onValue={(value) => onChange({ service: value, servicePattern: value.endsWith('*') })} /> : <code class="font-mono text-sm">{rule.service}</code>}
+          </Field>
+          <Field label={t('roles.ruleRawPath')}>
+            {mapping.recognition === 'editable' || customEditing ? <Input mono value={rule.component} onValue={(value) => onChange({ component: value })} /> : <code class="font-mono text-sm">{rule.component}</code>}
+          </Field>
+          {customEditing && <Field label={t('roles.rulePermissionId')}><Input mono value={rule.permission_id || ''} onValue={(value) => onChange({ permission_id: value })} /></Field>}
         </div>
       ) : (
       <div class="grid gap-3 sm:grid-cols-2">
@@ -1175,8 +1254,69 @@ function PatternHelp() {
   );
 }
 
-function Preview({ form, t }: { form: RoleForm; t: TranslationFunction }) {
+function RuleSummary({ index, rule, mapping, locale, onEdit }: {
+  index: number;
+  rule: RuleForm;
+  mapping: ReturnType<typeof classifyRule>;
+  locale: string;
+  onEdit?: () => void;
+}) {
+  const { t } = useI18n();
+  const access = ruleToAccess(rule);
+  const name = mapping.recognition === 'custom'
+    ? t('roles.customRuleName')
+    : mapping.permissions.map((permission) => permissionName(permission, locale)).join(' / ');
+  const reason = permissionRuleReason(mapping, locale, t);
+  return <fieldset class="rounded-[8px] border border-line bg-panel-2/40 p-4 flex flex-col gap-2 min-w-0">
+    <legend class="sr-only">{t('roles.ruleNumber', { count: index + 1 })}</legend>
+    <div class="flex flex-wrap items-center gap-2">
+      <strong class="text-sm text-fg">{name}</strong>
+      <span class="rounded bg-panel px-1.5 py-0.5 text-xs text-fg-muted">
+        {mapping.recognition === 'custom' ? t('roles.ruleUnidentified') : t('roles.ruleReadonly')}
+      </span>
+      <span class="text-xs text-fg-muted">{t('roles.ruleEditable')}: {t('common.no')}</span>
+      <span class="text-xs text-fg-muted">{t('roles.ruleIdentified')}: {mapping.recognition === 'custom' ? t('common.no') : t('common.yes')}</span>
+    </div>
+    <div class="flex flex-wrap gap-1">{mapping.permissions.length === 0
+      ? <span class="rounded bg-panel px-1.5 py-0.5 text-xs text-fg-muted">{t('roles.customRulesCategory')}</span>
+      : mapping.permissions.map((permission) => <span key={permission.id} class="rounded bg-panel px-1.5 py-0.5 text-xs text-fg-muted">{permissionCategoryLabel(permission.category, locale, t)}</span>)}</div>
+    {bilingualRuleDescriptions(mapping, t).map((description, descriptionIndex) => <p key={descriptionIndex} class="text-xs text-fg-muted">{description}</p>)}
+    {reason && <p class="text-xs text-warn">{reason}</p>}
+    <details class="mt-1">
+      <summary class="cursor-pointer text-xs text-brand">{t('roles.ruleTechnicalDetails')}</summary>
+      <dl class="mt-2 grid grid-cols-[auto_1fr] gap-x-2 gap-y-1 break-all text-xs">
+        <dt>{t('roles.ruleDataSource')}</dt><dd>{access.service_name}</dd>
+        <dt>{t('roles.ruleRawPath')}</dt><dd><code>{access.component}</code></dd>
+        <dt>{t('roles.ruleOperations')}</dt><dd>{permissionRuleOperations(access).join(', ') || t('roles.ruleNoHttpOperations')}</dd>
+        <dt>{t('roles.rulePermissionId')}</dt><dd>{access.permission_id || '—'}</dd>
+        <dt>{t('roles.ruleSource')}</dt><dd>{mapping.recognition === 'custom' ? t('roles.ruleSourceUnmapped') : t('roles.ruleSourceCatalog')}</dd>
+        <dt>{t('roles.ruleScope')}</dt><dd>{access.service_name}</dd>
+        <dt>{t('roles.ruleRequestor')}</dt><dd>{access.requestor_mask ?? 1}</dd>
+        <dt>{t('roles.ruleFilters')}</dt><dd>{access.filters?.length ? JSON.stringify(access.filters) : t('roles.ruleNoFilters')}</dd>
+        <dt>{t('roles.ruleFilterOperator')}</dt><dd>{access.filter_op || 'AND'}</dd>
+      </dl>
+    </details>
+    {onEdit && <div><Button size="sm" variant="secondary" onClick={onEdit}>{t('roles.customRuleEditAction')}</Button></div>}
+  </fieldset>;
+}
+
+function bilingualRuleDescriptions(mapping: ReturnType<typeof classifyRule>, t: TranslationFunction): string[] {
+  if (mapping.recognition === 'custom') return [t('roles.customRuleDescriptionZh'), t('roles.customRuleDescriptionEn')];
+  return mapping.permissions.flatMap((permission) => [
+    `${t('roles.ruleDescriptionZH')}: ${permissionDescription(permission, 'zh-CN')}`,
+    `${t('roles.ruleDescriptionEN')}: ${permissionDescription(permission, 'en-US')}`,
+  ]);
+}
+
+function Preview({ form, services, catalog, locale, t }: {
+  form: RoleForm;
+  services: ServiceRecord[];
+  catalog: PermissionDefinition[];
+  locale: string;
+  t: TranslationFunction;
+}) {
   const access = form.rules.map(ruleToAccess);
+  const effectiveAccess = form.is_active ? access : [];
   if (access.length === 0) {
     return (
       <div class="mt-2">
@@ -1187,15 +1327,84 @@ function Preview({ form, t }: { form: RoleForm; t: TranslationFunction }) {
   return (
     <div class="mt-2 flex flex-col gap-2">
       {!form.is_active && <Notice tone="warn">{t('roles.inactivePreview')}</Notice>}
-      <ul class="flex flex-col gap-1 text-sm text-fg-muted">
-        {access.map((a, i) => (
-          <li key={i} class="flex gap-2">
-            <Icon name={!a.permission_id && a.verb_mask === 0 || componentMatchesNothing(a.component) ? 'alert' : 'check'} size={14} class={`mt-[3px] shrink-0 ${!a.permission_id && a.verb_mask === 0 || componentMatchesNothing(a.component) ? 'text-warn' : 'text-ok'}`} />
-            <span>{ruleSentence(a, t)}</span>
-          </li>
-        ))}
-      </ul>
-      <p class="text-xs text-fg-faint">{t('roles.readOnlyDatabaseWarning')}</p>
+      <p class="text-xs text-fg-muted">{t('roles.previewBasedOnStoredRules')}</p>
+      {catalog.length === 0 ? <Notice tone="warn">{t('roles.permissionCatalogFallback')}</Notice> : services.length === 0 ? (
+        <Notice tone="warn">{t('roles.previewNoDataSources')}</Notice>
+      ) : <div class="flex flex-col gap-2">
+        {services.map((service) => {
+          const groups = [...new Set(catalog.map((permission) => permission.category))]
+            .map((category) => ({
+              category,
+              permissions: catalog.filter((permission) => permission.category === category),
+            }));
+          return <details key={service.id} open class="rounded border border-line">
+            <summary class="cursor-pointer px-3 py-2 text-sm font-semibold text-fg">{service.label ? `${service.label} (${service.name})` : service.name}</summary>
+            <div class="border-t border-line p-2">
+              {groups.map((group) => <section key={group.category} class="mb-3 last:mb-0">
+                <h4 class="mb-1 text-xs font-semibold uppercase tracking-wide text-fg-muted">{permissionCategoryLabel(group.category, locale, t)}</h4>
+                <ul class="flex flex-col gap-1">
+                  {group.permissions.map((permission) => {
+                    const coverage = permissionCoverage(effectiveAccess, service.name, permission);
+                    const status = !permission.grantable && !permission.derived
+                      ? t('roles.permissionAdminOnly')
+                      : coverage === 'complete'
+                      ? t('roles.permissionGranted')
+                      : coverage === 'partial' ? t('roles.permissionPartial') : t('roles.permissionNotGranted');
+                    return <li key={permission.id} class="flex items-start justify-between gap-3 rounded bg-panel-2/40 px-2 py-1.5 text-xs">
+                      <span class="min-w-0">
+                        <strong class="font-medium text-fg">{permissionName(permission, locale)}</strong>
+                        <span class="ml-2 text-fg-muted">{permissionDescription(permission, locale)}</span>
+                      </span>
+                      <span class={`shrink-0 font-medium ${permission.grantable && coverage === 'complete' ? 'text-ok' : permission.grantable && coverage === 'partial' ? 'text-warn' : 'text-fg-muted'}`}>{status}</span>
+                    </li>;
+                  })}
+                </ul>
+              </section>)}
+            </div>
+          </details>;
+        })}
+      </div>}
+      <details class="border-t border-line pt-2">
+        <summary class="cursor-pointer text-sm font-medium text-fg">{t('roles.previewAdvancedInfo', { count: access.length })}</summary>
+        <ul class="mt-2 flex flex-col gap-2">
+          {access.map((rule, index) => {
+            const mapping = classifyRule(rule, catalog);
+            const reason = permissionRuleReason(mapping, locale, t);
+            const label = mapping.recognition === 'custom'
+              ? t('roles.customRuleName')
+              : mapping.permissions.map((permission) => permissionName(permission, locale)).join(' / ');
+            return <li key={`${ruleSignatureKey(rule)}-${index}`} class="rounded border border-line p-2 text-xs">
+              <div class="flex flex-wrap items-center gap-2">
+                <strong class="text-fg">{label}</strong>
+                <span>{t(mapping.recognition === 'custom' ? 'roles.ruleUnidentified' : mapping.recognition === 'readonly' ? 'roles.ruleReadonly' : 'roles.ruleRecognized')}</span>
+                <span class="text-fg-muted">{mapping.recognition === 'editable' ? t('roles.ruleEditable') : t('roles.ruleReadonly')}</span>
+              </div>
+              {mapping.permissions.map((permission) => <p key={permission.id} class="mt-1 text-fg-muted">{permissionDescription(permission, locale)}</p>)}
+              {reason && <p class="mt-1 text-warn">{reason}</p>}
+              <details class="mt-1">
+                <summary class="cursor-pointer text-brand">{t('roles.ruleTechnicalDetails')}</summary>
+                <dl class="mt-1 grid grid-cols-[auto_1fr] gap-x-2 gap-y-1 break-all">
+                  <dt>{t('roles.ruleDataSource')}</dt><dd>{rule.service_name}</dd>
+                  <dt>{t('roles.ruleRawPath')}</dt><dd><code>{rule.component}</code></dd>
+                  <dt>{t('roles.ruleOperations')}</dt><dd>{permissionRuleOperations(rule).join(', ') || t('roles.ruleNoHttpOperations')}</dd>
+                  <dt>Permission ID</dt><dd>{rule.permission_id || '—'}</dd>
+                  <dt>{t('roles.ruleSource')}</dt><dd>{mapping.recognition === 'custom' ? t('roles.ruleSourceUnmapped') : t('roles.ruleSourceCatalog')}</dd>
+                  <dt>{t('roles.ruleScope')}</dt><dd>{rule.service_name}</dd>
+                  <dt>{t('roles.ruleEditable')}</dt><dd>{mapping.recognition === 'editable' ? t('common.yes') : t('common.no')}</dd>
+                  <dt>{t('roles.ruleIdentified')}</dt><dd>{mapping.recognition === 'custom' ? t('common.no') : t('common.yes')}</dd>
+                  <dt>{t('roles.ruleRequestor')}</dt><dd>{rule.requestor_mask ?? 1}</dd>
+                  <dt>{t('roles.ruleFilters')}</dt><dd>{rule.filters?.length ? JSON.stringify(rule.filters) : t('roles.ruleNoFilters')}</dd>
+                  <dt>{t('roles.ruleFilterOperator')}</dt><dd>{rule.filter_op || 'AND'}</dd>
+                </dl>
+              </details>
+            </li>;
+          })}
+        </ul>
+      </details>
     </div>
   );
+}
+
+function ruleSignatureKey(rule: RoleAccess): string {
+  return `${rule.service_name}|${rule.component}|${rule.verb_mask}|${rule.permission_id || ''}`;
 }
