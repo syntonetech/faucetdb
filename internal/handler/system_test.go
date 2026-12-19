@@ -528,7 +528,7 @@ func TestPermissionCatalogEndpoint(t *testing.T) {
 			break
 		}
 	}
-	if knowledge == nil || knowledge["grantable"] != true || knowledge["category"] != "knowledge" {
+	if knowledge == nil || knowledge["grantable"] != true || knowledge["category"] != "knowledge_read" {
 		t.Fatalf("knowledge.read catalog entry missing or invalid: %+v", knowledge)
 	}
 	if knowledge["name_zh"] == "" || knowledge["name_en"] == "" || knowledge["description_zh"] == "" || knowledge["description_en"] == "" {
