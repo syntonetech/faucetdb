@@ -60,7 +60,7 @@ test('grants a business permission by data source and previews affected keys and
   });
   await page.getByRole('button', { name: 'Edit' }).click();
 
-  const queryGroup = page.getByText('Database queries', { exact: false });
+  const queryGroup = page.locator('summary').filter({ hasText: 'Database queries' }).first();
   await queryGroup.click();
   await page.getByRole('button', { name: /Orders: Query data — Not granted/ }).click();
   await expect(page.getByText('Associated API keys: 2 (including revoked keys)')).toBeVisible();

@@ -123,7 +123,7 @@ async function openEditor(page: Page, locale: 'en-US' | 'zh-CN' = 'en-US') {
     return route.fulfill({ json: { resource: [] } });
   });
   await page.goto('/roles');
-  await page.getByRole('button', { name: 'Edit' }).first().click();
+  await page.getByRole('button', { name: locale === 'zh-CN' ? '编辑' : 'Edit' }).first().click();
 }
 
 test('English permission matrix, business comparison, raw rules, and preview share the catalog', async ({ page }) => {
