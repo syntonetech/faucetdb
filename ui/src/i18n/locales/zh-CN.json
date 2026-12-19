@@ -889,6 +889,8 @@
     "rulePermissionId": "Permission ID",
     "ruleEditable": "是否可编辑",
     "ruleIdentified": "是否已识别",
+    "ruleYes": "是",
+    "ruleNo": "否",
     "ruleSource": "规则说明来源",
     "ruleSourceUnmapped": "已存储的自定义规则，未映射到目录",
     "ruleSourceCatalog": "已存储规则，由 Permission Catalog 映射",

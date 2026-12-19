@@ -183,8 +183,8 @@ export function PermissionMatrix({ services, catalog, access, onChange }: {
                   <dt>{t('roles.ruleRawPath')}</dt><dd><code>{rule.component}</code></dd>
                   <dt>{t('roles.ruleOperations')}</dt><dd>{permissionRuleOperations(rule).join(', ') || t('roles.ruleNoHttpOperations')}</dd>
                   <dt>Permission ID</dt><dd>{rule.permission_id || '—'}</dd>
-                  <dt>{t('roles.ruleEditable')}</dt><dd>{mapping.recognition === 'editable' ? t('common.yes') : t('common.no')}</dd>
-                  <dt>{t('roles.ruleIdentified')}</dt><dd>{mapping.recognition === 'custom' ? t('common.no') : t('common.yes')}</dd>
+                  <dt>{t('roles.ruleEditable')}</dt><dd>{mapping.recognition === 'editable' ? t('roles.ruleYes') : t('roles.ruleNo')}</dd>
+                  <dt>{t('roles.ruleIdentified')}</dt><dd>{mapping.recognition === 'custom' ? t('roles.ruleNo') : t('roles.ruleYes')}</dd>
                 </dl>
               </details>
             </li>;

@@ -1102,8 +1102,8 @@ function RuleEditor({ index, rule, mapping, locale, services, tables, onChange, 
           <dt>{t('roles.rulePermissionId')}</dt><dd>{rule.permission_id || '—'}</dd>
           <dt>{t('roles.ruleSource')}</dt><dd>{mapping.recognition === 'custom' ? t('roles.ruleSourceUnmapped') : t('roles.ruleSourceCatalog')}</dd>
           <dt>{t('roles.ruleScope')}</dt><dd>{rule.service}</dd>
-          <dt>{t('roles.ruleEditable')}</dt><dd>{customEditing || mapping.recognition === 'editable' ? t('common.yes') : t('common.no')}</dd>
-          <dt>{t('roles.ruleIdentified')}</dt><dd>{mapping.recognition === 'custom' ? t('common.no') : t('common.yes')}</dd>
+          <dt>{t('roles.ruleEditable')}</dt><dd>{customEditing || mapping.recognition === 'editable' ? t('roles.ruleYes') : t('roles.ruleNo')}</dd>
+          <dt>{t('roles.ruleIdentified')}</dt><dd>{mapping.recognition === 'custom' ? t('roles.ruleNo') : t('roles.ruleYes')}</dd>
           <dt>{t('roles.ruleRequestor')}</dt><dd>{rule.requestor_mask}</dd>
           <dt>{t('roles.ruleFilters')}</dt><dd>{rule.filters.length ? JSON.stringify(rule.filters) : t('roles.ruleNoFilters')}</dd>
           <dt>{t('roles.ruleFilterOperator')}</dt><dd>{rule.filter_op}</dd>
@@ -1274,8 +1274,8 @@ function RuleSummary({ index, rule, mapping, locale, onEdit }: {
       <span class="rounded bg-panel px-1.5 py-0.5 text-xs text-fg-muted">
         {mapping.recognition === 'custom' ? t('roles.ruleUnidentified') : t('roles.ruleReadonly')}
       </span>
-      <span class="text-xs text-fg-muted">{t('roles.ruleEditable')}: {t('common.no')}</span>
-      <span class="text-xs text-fg-muted">{t('roles.ruleIdentified')}: {mapping.recognition === 'custom' ? t('common.no') : t('common.yes')}</span>
+      <span class="text-xs text-fg-muted">{t('roles.ruleEditable')}: {t('roles.ruleNo')}</span>
+      <span class="text-xs text-fg-muted">{t('roles.ruleIdentified')}: {mapping.recognition === 'custom' ? t('roles.ruleNo') : t('roles.ruleYes')}</span>
     </div>
     <div class="flex flex-wrap gap-1">{mapping.permissions.length === 0
       ? <span class="rounded bg-panel px-1.5 py-0.5 text-xs text-fg-muted">{t('roles.customRulesCategory')}</span>
@@ -1390,8 +1390,8 @@ function Preview({ form, services, catalog, locale, t }: {
                   <dt>Permission ID</dt><dd>{rule.permission_id || '—'}</dd>
                   <dt>{t('roles.ruleSource')}</dt><dd>{mapping.recognition === 'custom' ? t('roles.ruleSourceUnmapped') : t('roles.ruleSourceCatalog')}</dd>
                   <dt>{t('roles.ruleScope')}</dt><dd>{rule.service_name}</dd>
-                  <dt>{t('roles.ruleEditable')}</dt><dd>{mapping.recognition === 'editable' ? t('common.yes') : t('common.no')}</dd>
-                  <dt>{t('roles.ruleIdentified')}</dt><dd>{mapping.recognition === 'custom' ? t('common.no') : t('common.yes')}</dd>
+                  <dt>{t('roles.ruleEditable')}</dt><dd>{mapping.recognition === 'editable' ? t('roles.ruleYes') : t('roles.ruleNo')}</dd>
+                  <dt>{t('roles.ruleIdentified')}</dt><dd>{mapping.recognition === 'custom' ? t('roles.ruleNo') : t('roles.ruleYes')}</dd>
                   <dt>{t('roles.ruleRequestor')}</dt><dd>{rule.requestor_mask ?? 1}</dd>
                   <dt>{t('roles.ruleFilters')}</dt><dd>{rule.filters?.length ? JSON.stringify(rule.filters) : t('roles.ruleNoFilters')}</dd>
                   <dt>{t('roles.ruleFilterOperator')}</dt><dd>{rule.filter_op || 'AND'}</dd>

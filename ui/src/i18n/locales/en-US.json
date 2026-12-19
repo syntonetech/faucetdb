@@ -889,6 +889,8 @@
     "rulePermissionId": "Permission ID",
     "ruleEditable": "Editable",
     "ruleIdentified": "Identified",
+    "ruleYes": "Yes",
+    "ruleNo": "No",
     "ruleSource": "Rule mapping source",
     "ruleSourceUnmapped": "Stored custom rule; not mapped to the catalog",
     "ruleSourceCatalog": "Stored rule mapped through the Permission Catalog",
