@@ -175,7 +175,7 @@ test('Chinese permission management regions use business labels and never expose
   await expect(body).toContainText('按业务权限比较角色');
   await expect(body).toContainText('仅当前角色有');
   await page.getByText('此角色的权限预览').click();
-  await expect(body).toContainText('基于当前角色规则');
+  await expect(body).toContainText('预览依据当前角色规则');
   await page.getByText(/底层访问规则/).click();
   await expect(body).toContainText('自定义规则');
   await expect(body).toContainText('查看原始规则与高级信息');
