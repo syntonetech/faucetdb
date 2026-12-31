@@ -88,6 +88,10 @@ func (c *MSSQLConnector) IntrospectSchema(ctx context.Context) (*model.Schema, e
 	if err != nil {
 		return nil, fmt.Errorf("introspect columns: %w", err)
 	}
+	fieldDescriptions, err := c.fetchKingdeeFieldDescriptions(ctx)
+	if err != nil {
+		return nil, err
+	}
 
 	// Fetch identity columns
 	identities, err := c.fetchIdentityColumns(ctx)
@@ -147,6 +151,10 @@ func (c *MSSQLConnector) IntrospectSchema(ctx context.Context) (*model.Schema, e
 
 		goType, jsonType := mapMSSQLType(col.DataType)
 
+		comment := col.Comment
+		if descriptions := fieldDescriptions[strings.ToLower(col.TableName)]; descriptions != nil && comment == "" {
+			comment = descriptions[strings.ToLower(col.ColumnName)]
+		}
 		colMap[col.TableName] = append(colMap[col.TableName], model.Column{
 			Name:            col.ColumnName,
 			Position:        col.Position,
@@ -161,7 +169,7 @@ func (c *MSSQLConnector) IntrospectSchema(ctx context.Context) (*model.Schema, e
 			Precision:       col.Precision,
 			Scale:           col.Scale,
 			Generated:       col.Generated,
-			Comment:         col.Comment,
+			Comment:         comment,
 		})
 	}
 
@@ -273,6 +281,10 @@ func (c *MSSQLConnector) IntrospectTable(ctx context.Context, tableName string) 
 	if err != nil {
 		return nil, fmt.Errorf("introspect columns for %q: %w", tableName, err)
 	}
+	fieldDescriptions, err := c.fetchKingdeeFieldDescriptions(ctx)
+	if err != nil {
+		return nil, err
+	}
 
 	// Fetch identity columns for this table
 	const identityQuery = `SELECT t.name AS table_name, col.name AS column_name
@@ -363,6 +375,10 @@ func (c *MSSQLConnector) IntrospectTable(ctx context.Context, tableName string) 
 		isAuto := identitySet[col.ColumnName]
 		goType, jsonType := mapMSSQLType(col.DataType)
 
+		comment := col.Comment
+		if descriptions := fieldDescriptions[strings.ToLower(tableName)]; descriptions != nil && comment == "" {
+			comment = descriptions[strings.ToLower(col.ColumnName)]
+		}
 		modelColumns = append(modelColumns, model.Column{
 			Name:            col.ColumnName,
 			Position:        col.Position,
@@ -377,7 +393,7 @@ func (c *MSSQLConnector) IntrospectTable(ctx context.Context, tableName string) 
 			Precision:       col.Precision,
 			Scale:           col.Scale,
 			Generated:       col.Generated,
-			Comment:         col.Comment,
+			Comment:         comment,
 		})
 	}
 

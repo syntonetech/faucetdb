@@ -20,7 +20,7 @@ This repository is the SyntoneTech-maintained fork of [faucetdb/faucet](https://
 
 ## Supported databases
 
-PostgreSQL, MySQL, MariaDB (through the MySQL connector), Microsoft SQL Server, Oracle, Snowflake, and SQLite. Driver features and schema discovery vary by database.
+PostgreSQL, MySQL, MariaDB (through the MySQL connector), Microsoft SQL Server, Oracle, Snowflake, and SQLite. Driver features and schema discovery vary by database. SQL Server connections to Kingdee Cloud Galaxy also resolve column descriptions from inherited BOS form metadata.
 
 There is no SyntoneTech prebuilt Docker, npm, or Homebrew package. Do not use upstream distribution packages as a substitute for this fork.
 

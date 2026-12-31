@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/jmoiron/sqlx"
 	mssqlDriver "github.com/microsoft/go-mssqldb"
@@ -16,8 +17,11 @@ import (
 
 // MSSQLConnector implements connector.Connector for SQL Server databases.
 type MSSQLConnector struct {
-	db         *sqlx.DB
-	schemaName string
+	db                *sqlx.DB
+	schemaName        string
+	metadataMu        sync.Mutex
+	metadataLoaded    bool
+	fieldDescriptions map[string]map[string]string
 }
 
 // New creates a new MSSQLConnector with default settings.
@@ -51,7 +55,11 @@ func (c *MSSQLConnector) Connect(cfg connector.ConnectionConfig) error {
 		c.schemaName = cfg.SchemaName
 	}
 
+	c.metadataMu.Lock()
 	c.db = db
+	c.metadataLoaded = false
+	c.fieldDescriptions = nil
+	c.metadataMu.Unlock()
 	return nil
 }
 
