@@ -108,7 +108,7 @@ See the [Admin UI guide](https://wiki.faucetdb.ai/admin-ui) for a tour of every 
 
 ### API Generation
 - **Full CRUD REST API** — GET, POST, PUT, PATCH, DELETE with filtering, ordering, and pagination
-- **Schema introspection** — Discovers tables, columns, types, and constraints at runtime
+- **Schema introspection** — Discovers tables, columns, types, and constraints at runtime; SQL Server connections to Kingdee Cloud Galaxy also resolve column descriptions from inherited BOS form metadata
 - **Schema DDL** — Create, alter, and drop tables via API
 - **Stored procedure calls** — Execute stored procedures with typed parameters
 - **Human-readable query filters** — `(age > 21) AND (status = 'active')`
